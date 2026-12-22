@@ -336,6 +336,17 @@ public class NeoForgePlatformHelper implements IPlatformHelper {
         }
         this.builtinPackMounts.put(packPath, BuiltinDatapackMount.PENDING);
         this.builtinPackDetails.remove(packPath);
+        // D84 复核结论：本侧无需改动，且依据是本侧自己的 API 面，不是「对侧改了所以没事」。
+        // 取证（neoforge-26.3.0.119-sources.jar 现读）：
+        //   AddPackFindersEvent#addPackFinders 的 @param packSource 写明「Controls whether the datapack is
+        //   enabled or disabled by default」，@param alwaysActive 写明「forced active always」，
+        //   方法体把后者直接送进 new PackSelectionConfig(alwaysActive, packPosition, false)。
+        //   而这里传的 PackSource.BUILT_IN 在 26.3 原版是 create(decorateWithSource(...), true)，
+        //   第二参数即 shouldAddAutomatically()=true；MinecraftServer#configurePackRepository 对
+        //   「未选中且 pack.getPackSource().shouldAddAutomatically()」的包自动加入 selected
+        //   （并打 "Found new data pack {}, loading it automatically"）。
+        // ⇒ required=false 在本侧已经是「默认启用 + 用户可关」，与 Fabric 改后的 DEFAULT_ENABLED 同档；
+        //   required=true 经 alwaysActive 变强制常驻，与 ALWAYS_ENABLED 同档。两档都不必动。
         this.pendingBuiltinPacks.add(new PendingBuiltinPack(packPath, event ->
                 event.addPackFinders(packPath, PackType.SERVER_DATA, title, PackSource.BUILT_IN, required, position)));
     }

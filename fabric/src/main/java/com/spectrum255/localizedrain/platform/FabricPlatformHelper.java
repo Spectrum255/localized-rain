@@ -292,7 +292,19 @@ public class FabricPlatformHelper implements IPlatformHelper {
                     + "请确认 fabric.mod.json 的 id 与数据包路径一致", packPath, namespace);
             return;
         }
-        PackActivationType activation = required ? PackActivationType.ALWAYS_ENABLED : PackActivationType.NORMAL;
+        // D84：required=false 必须映射到 DEFAULT_ENABLED，不能是 NORMAL。
+        // 依据（钉版 fabric-resource-loader-v1 3.1.4 的 javap -p -c 静态复核，主管第廿七轮现读）：
+        //   isEnabledByDefault() == (this == DEFAULT_ENABLED || this == ALWAYS_ENABLED)，
+        //   而 MinecraftServerMixin#onCheckDisabled 以 @Redirect 把原版
+        //   PackSource#shouldAddAutomatically 的判定替换成 !activationType.isEnabledByDefault()，
+        //   于是 NORMAL 的内置 mod 包在<新世界>里直接进 disabled 列表 —— 注册成功但从不启用，
+        //   weather_type / storm_profile 与其标签全部缺席（P0 等价断裂）。
+        //   DEFAULT_ENABLED 才是「默认启用且用户仍可在数据包列表里关掉」的那一档，
+        //   与 NeoForge 侧 PackSource.BUILT_IN（shouldAddAutomatically=true）+ alwaysActive=false 同档。
+        // 不在调用点改 required=true（→ALWAYS_ENABLED）：那会把「用户可关」这层语义一起抹掉，
+        // 并把 IPlatformHelper 的三态映射压扁成两态（裁决理由见接口注释的映射表）。
+        PackActivationType activation = required
+                ? PackActivationType.ALWAYS_ENABLED : PackActivationType.DEFAULT_ENABLED;
         boolean added;
         try {
             added = ResourceLoader.registerBuiltinPack(packPath, packPath.getPath(), container.get(), title, activation);

@@ -43,10 +43,15 @@ CI 用 JDK 25，两个属性设为相同值即可。
 
 ## 网络
 
-`maven.neoforged.net` 在国内网络下被 DNS 污染，无法直连，且没有可用镜像。
-`gradle.properties` 末尾的 `systemProp.*` 把依赖解析指向本地 `127.0.0.1:7890` 代理。
-**换网络或提交给他人时注意删掉这五行**（`gradle.properties:122-126`：http／https 各一对 host+port，外加 `http.nonProxyHosts=localhost|127.0.0.1`；`:111` 的注释自己写的就是 "these five systemProp lines"。第二十三轮订正：本行原写 `:112-116`／`:101`，是版本单点注记块与 D28 注记进文件后未换算的旧行位），否则代理没开会导致依赖拉取失败。只删前四行会留下 `nonProxyHosts` 指向 `127.0.0.1`，表现为"部分依赖仍拉不动"。本线暂时仍把这五行留在 `gradle.properties`（离线构建依赖它，且该文件在拆段指纹硬判据面内）；把它们移进 `~/.gradle/gradle.properties` 属改维护者本机配置，需维护者点头（裁决号 D30）。
-Fabric / Modrinth / Mojang 的源可以直连，不受影响。
+`maven.neoforged.net` 在国内网络下被 DNS 污染，无法直连，且没有可用镜像；Fabric / Modrinth / Mojang 的源可以直连，不受影响。
+
+本机的依赖解析因此要走一个本地回环代理，但代理属**机器本地配置**，不再写进仓库（裁决 **D54**，第廿七轮落地）：五枚 `systemProp` 键——`systemProp.http.proxyHost`、`systemProp.http.proxyPort`、`systemProp.https.proxyHost`、`systemProp.https.proxyPort`、`systemProp.http.nonProxyHosts`——已迁到用户级 `~/.gradle/gradle.properties`（Windows 即 `<用户>\.gradle\gradle.properties`）。仓库里的 `gradle.properties` 只剩一段说明性注记，**取值不再出现在任何入库面上**，所以换网络或把工程交给他人时**不再需要删这五行**：需要代理的人在自己机器的用户级文件里补这五枚键，不需要的人什么都不用做。键一律按**名字**定位，不写行号（D47）。
+
+- 生效优先级（Gradle 的构建环境顺序）：命令行 `-D`／`-P` > **项目级** `gradle.properties` > 用户级 `gradle.properties`。本仓库已不含这五枚键，故用户级设置生效；若有人把它们加回项目级，项目级会盖掉用户级。
+- 单次绕过（不改任何配置）：`./gradlew <task> -Dhttp.proxyHost= -Dhttps.proxyHost=`。CI 走的就是这条路，见 `.github/workflows/build.yml` 里 `NO_PROXY_ARGS` 的定义与使用处（用 `grep -n NO_PROXY_ARGS` 定位）。
+- 只迁前四枚、漏掉 `http.nonProxyHosts`，表现是「部分依赖仍拉不动」——所以迁就要五枚一起，回滚也是五枚一起。
+- 回滚：把 `build/pm25_backup/gradle.properties.pre-D54.*` 复制回 `gradle.properties`，或把这五枚键写回用户级文件。两种做法都落在拆段指纹的硬判据面上，必须与一次权威绿对同波（D48）。
+- 本仓库侧的对应说明见 `gradle.properties` 末尾的 `# Network` 注记块（该块已不再按行号反指本小节，所以两处的行号漂移互不影响）。
 
 ## 构建与运行
 

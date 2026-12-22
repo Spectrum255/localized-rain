@@ -537,17 +537,35 @@ public interface IPlatformHelper {
      * {@code @ApiStatus.NonExtendable}；旧的 {@code ResourceManagerHelper} 整套已
      * {@code @Deprecated}，不作为新钩子的底座）。
      *
-     * <p><b>已知不对称（P1-A6）</b>：Fabric 的 {@code PackActivationType} 只表达「启用强度」
-     * （{@code NORMAL/DEFAULT_ENABLED/ALWAYS_ENABLED}），<b>没有包序位置概念</b>，因此
-     * {@code Pack.Position.BOTTOM} 在 Fabric 侧无法等价表达——用户数据包能否覆盖内置预设要在
-     * Fabric 上实测确认（进实机清单）。本方法照原样收下 {@code position} 并在 Fabric 实现里仅用于日志，
-     * 不做假承诺。
+     * <p><b>{@code required} 的两侧映射表（D84 定稿，P1-A6 的 required 侧自此闭合）</b>：
+     * <pre>{@code
+     * required=false  Fabric    PackActivationType.DEFAULT_ENABLED   默认启用、用户仍可在数据包列表里关掉
+     *                 NeoForge  PackSource.BUILT_IN + alwaysActive=false
+     *                            （BUILT_IN.shouldAddAutomatically()=true ⇒ 新世界自动选中；
+     *                              alwaysActive=false ⇒ 用户能关掉）  —— 与左列同档，无需改动
+     * required=true   Fabric    PackActivationType.ALWAYS_ENABLED    默认启用、不可关
+     *                 NeoForge  alwaysActive=true                    强制常驻、不可关
+     * }</pre>
+     *
+     * <p>Fabric 的三态里本线<b>只用后两态</b>：{@code NORMAL} 的语义是「只注册进仓库、默认不启用」，
+     * 在 26.3 的 fabric-resource-loader-v1 上会把内置预设包变成「注册成功但新世界从不启用」，
+     * 因此 {@code required=false} 曾映射到 {@code NORMAL} 属实现缺陷而非语义选择（现改
+     * {@code DEFAULT_ENABLED}）。第三态将来若确有需要（例如做「随包分发但默认关闭」的可选内容），
+     * NeoForge 侧不能只写 {@code alwaysActive=false} —— 那仍是自动启用档，必须另找一个
+     * {@code shouldAddAutomatically()} 为 {@code false} 的 {@code PackSource} 才等价。</p>
+     *
+     * <p><b>P1-A6 仍成立的部分</b>：Fabric 的 {@code PackActivationType} 只表达「启用强度」，
+     * <b>没有包序位置概念</b>，因此 {@code Pack.Position.BOTTOM} 在 Fabric 侧无法等价表达——
+     * 用户数据包能否覆盖内置预设要在 Fabric 上实测确认（进实机清单）。本方法照原样收下
+     * {@code position} 并在 Fabric 实现里仅用于日志，不做假承诺。
      *
      * @param packPath   jar 内相对 {@code resources/} 的包路径，命名空间必须是本模组 id
      * @param title      包选择界面显示的标题
      * @param position   期望的包优先级（仅 NeoForge 生效，见上）
-     * @param required   是否强制常驻启用（NeoForge 的 {@code alwaysActive}；Fabric 映射为
-     *                   {@code ALWAYS_ENABLED}/{@code NORMAL}）
+     * @param required   是否强制常驻启用：{@code true} = 默认启用且用户关不掉；
+     *                   {@code false} = 默认启用但用户可关（NeoForge 的 {@code alwaysActive}；
+     *                   Fabric 映射为 {@code ALWAYS_ENABLED}/{@code DEFAULT_ENABLED}，
+     *                   两侧逐档对应见上面的映射表）
      */
     void registerBuiltinDatapack(Identifier packPath,
                                  net.minecraft.network.chat.Component title,

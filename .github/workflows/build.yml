@@ -15,12 +15,16 @@ env:
   # what ships must agree, and "Verify shipped bytecode target" asserts class-file major 69 (Java 25)
   # on every shipped class, so a drift of the release target fails here rather than on a Java 25 server.
   CI_JAVA: '25'
-  # gradle.properties also carries five machine-local proxy systemProp entries (127.0.0.1:7890) needed
-  # on this developer's DNS-poisoned network. A runner has no such listener, so the proxy system
-  # properties are cleared with -D (verified locally that -D beats systemProp.* in gradle.properties:
-  # a probe printing System.getProperty gave [127.0.0.1] without the flag and [] with it) instead of
-  # keeping a second copy of the build config per environment. The network rationale is recorded in the
-  # maintainer's internal round ledger, which is deliberately not published with this repository.
+  # Dependency resolution on the maintainer's machine goes through a local proxy because
+  # maven.neoforged.net is DNS-poisoned there. Those five systemProp keys are machine-local and, per rule
+  # D54, live in the untracked user-level ~/.gradle/gradle.properties rather than in this repository's
+  # gradle.properties -- so no proxy endpoint is published with this workflow, and a clone on a network
+  # that reaches NeoForge directly needs nothing at all. A runner has no such listener either way, so the
+  # proxy system properties are still cleared with -D: that keeps CI independent of any user-level or
+  # environment-level setting that happens to exist. The bypass was measured on the workset (a probe task
+  # printing System.getProperty returned the loopback host without the flag and [] with it). The network
+  # rationale is recorded in the maintainer's internal round ledger, which is deliberately not published
+  # with this repository.
   NO_PROXY_ARGS: -Dhttp.proxyHost= -Dhttps.proxyHost=
 
 jobs:
@@ -30,11 +34,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          # fetch-depth 0 + fetch-tags: the YYMMDDNN build-version scheme is not live on this line yet —
-          # the version still comes from gradle.properties (`version=`, currently the template value
-          # 0.0.0-dev), and nothing here publishes (repository creation, tags and pushes are all
-          # maintainer actions). History and tag refs are fetched anyway so a future scheme port reads
-          # them from this same checkout configuration instead of needing a second job.
+          # fetch-depth 0 + fetch-tags: the version is one manual value committed to gradle.properties
+          # (key `version`; its shape is enforced by the versionStamp guard in
+          # build-logic/src/main/groovy/multiloader-common.gradle, which fails configuration unless the
+          # value is 8 digits YYMMDDNN or the old transition placeholder). CI never derives, increments or
+          # hard-codes it, and nothing here publishes -- repository creation, tags, pushes and releases are
+          # all maintainer actions. Full history and tag refs are fetched anyway so a release-time tag/jar
+          # comparison, or any future history-aware tooling, reads them from this same checkout
+          # configuration instead of needing a second job.
           fetch-depth: 0
           fetch-tags: true
 
@@ -47,9 +54,13 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # The repository has been git-initialised but has no commit yet, so gradlew's executable bit is
-      # not in the index. Keep this step until the first commit; then run
-      # `git update-index --chmod +x gradlew` and delete this step.
+      # gradlew is committed with tree mode 100644, so a fresh Linux checkout gets a non-executable wrapper
+      # and `./gradlew` would fail with "Permission denied" -- hence this step. Measured on the workset:
+      # `git ls-tree HEAD gradlew` = 100644 and `git config core.fileMode` = false, so the exec bit cannot be
+      # picked up implicitly on this Windows machine; it will stay wrong in every future commit until someone
+      # runs `git update-index --chmod=+x gradlew` (an index write, therefore a d74 cycle-tool / maintainer
+      # action, not a build-seat action). Do NOT delete this step just because the first commit landed: delete
+      # it only when `git ls-tree HEAD gradlew` reads 100755.
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
@@ -604,8 +615,11 @@ jobs:
       # Deliberately no publish/deploy step. This line does not publish yet: creating the repository,
       # pushing, tagging and releasing are all maintainer actions, and CI only proves the artifacts are
       # reproducible. The three upload steps above keep `if-no-files-found: error` on purpose — unlike the
-      # test report, a missing jar is a real failure. How the YYMMDDNN build number is allocated (tag
-      # history vs a state file vs a value committed to gradle.properties) is still the maintainer's call;
-      # whatever is chosen, `version=` in gradle.properties is already the single point that feeds both
-      # loader metadata files and all three jar names, and the two checks added in this wave (file-name
-      # tail == gradle.properties, version equal inside both jars) are what a release is verified against.
+      # test report, a missing jar is a real failure. How the YYMMDDNN build number is allocated is settled
+      # (rules D61/D80(b)): the build engineer writes it by hand into gradle.properties (key `version`,
+      # sequence counted on the landing day) and the versionStamp guard in build-logic rejects any other
+      # shape -- CI neither derives the number nor keeps a second copy of it. So `version=` in
+      # gradle.properties is the single point that feeds both loader metadata files and all three jar
+      # names, and the two checks added in this wave (file-name tail == gradle.properties, version equal
+      # inside both jars) are what a release verifies against. Tagging stays a maintainer action and the
+      # tag must equal that same value.

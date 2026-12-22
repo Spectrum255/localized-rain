@@ -174,11 +174,25 @@ public final class WeatherTypes {
     }
 
     /**
-     * 当前注册表里全部天气类型的内容指纹（id + 记录哈希，按 id 排序后混入）。
+     * 当前注册表里全部天气类型的内容指纹（<b>id + 规范化内容投影</b>，按 id 排序后混入）。
      *
      * <p>用途：{@code /reload} 后比较数据包定义是否真的变了。{@code localizedrain:weather_type} 是
      * 登录/配置阶段同步的数据包注册表，服务端重载不会重新同步给已在线客户端；本模组只能在检测到变化时
-     * 提示玩家重连，而不是假装新定义已经生效。
+     * 提示玩家重连，而不是假装新定义已经生效。</p>
+     *
+     * <p><b>混入基口径（D85）</b>：每条是 {@code id + "=" + type}，即 {@code WeatherType} 的 record
+     * {@code toString} 全文，而<b>不是</b> {@code type.hashCode()}。原因是 record 自动 {@code hashCode}
+     * 会逐分量递归，而本记录含枚举分量（{@code Biome.Precipitation}、{@code SkylightMode}、
+     * {@code WeatherType.Effects.AttributeMod.Operation}），{@code Enum.hashCode()} 委托
+     * {@code System.identityHashCode} ⇒ 旧口径的取值依赖进程历史，Fabric 与 NeoForge 两侧、
+     * 乃至同侧两次冷启动都可能得到不同指纹，任何「跨端相等／跨进程可复现」的判据都不成立。
+     * {@code toString} 一侧全部成员都是内容型：record 打印简名与逐分量值、枚举打 {@code name()}、
+     * {@code Identifier} 打 {@code namespace:path}、{@code CompoundTag} 经 {@code StringTagVisitor}
+     * 打按键排序的 SNBT（26.3 无长度截断），因此同一批定义在任意 JVM、任意加载器上得到同一枚值，
+     * 客户端与服务端也可以直接互比。</p>
+     *
+     * <p>回归边界由 {@code RegistryViewGatesTest} 两枚用例守住：手抄投影常量锚（跨进程恒等）与
+     * 身份哈希扰动守卫（禁止把按对象身份哈希的成分重新塞回混入基）。改动本方法的输入形式前必须同步改那两枚。</p>
      */
     public static long definitionDigest(Level level) {
         Registry<WeatherType> registry = registry(level);
@@ -189,7 +203,7 @@ public final class WeatherTypes {
         for (Identifier id : registry.keySet()) {
             WeatherType type = registry.getOptional(id).orElse(null);
             if (type != null) {
-                entries.add(id + "=" + type.hashCode());
+                entries.add(id + "=" + type);
             }
         }
         entries.sort(null);
