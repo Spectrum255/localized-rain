@@ -7,6 +7,9 @@ import com.spectrum255.localizedrain.api.WeatherType;
 import com.spectrum255.localizedrain.api.WeatherTypes;
 import com.spectrum255.localizedrain.platform.Services;
 import com.spectrum255.localizedrain.platform.services.DatapackRegistryLayer;
+import com.spectrum255.localizedrain.platform.services.IPlatformHelper.BuiltinDatapackMount;
+import com.spectrum255.localizedrain.weather.BuiltinPresetDatapack;
+import java.util.Collection;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.Registry;
@@ -16,6 +19,8 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.PlayerList;
+import net.minecraft.server.packs.repository.Pack;
+import net.minecraft.server.packs.repository.PackRepository;
 
 /**
  * 数据包注册表的<b>声明</b>与<b>消费</b>接线点（G2-S3）。
@@ -60,6 +65,15 @@ public final class DatapackRegistryWiring {
     public static final String MESSAGE_DEFINITIONS_CHANGED = "message.localizedrain.definitions_changed";
 
     /**
+     * 空投影探针的阶段名之一：服务端启动完成。既是日志里的字面串，也是
+     * {@link #WARNED_EMPTY_PROJECTION_STAGES} 的键——单一定义源，门禁判据直接引用本常量而不是抄字面串。
+     */
+    public static final String STAGE_SERVER_STARTED = "服务端启动";
+
+    /** 空投影探针的阶段名之二：全局数据包同步（{@code /reload} 那一条分支）。同 {@link #STAGE_SERVER_STARTED}。 */
+    public static final String STAGE_DATAPACK_SYNC = "数据包同步";
+
+    /**
      * 上一次「全局数据包重载」看到的天气类型定义指纹。0 表示尚未取样。
      *
      * <p>非零判定（{@code != 0L}）与源线 {@code :184} 一致：第一次全局同步只记基线、不打扰玩家，
@@ -69,6 +83,13 @@ public final class DatapackRegistryWiring {
 
     /** 缺表告警按键只打一次；{@link #onServerStopped} 清空，保证换存档后仍能重新提示。 */
     private static final Set<ResourceKey<?>> WARNED_MISSING_REGISTRIES = ConcurrentHashMap.newKeySet();
+
+    /**
+     * 空投影告警按阶段只打一次（{@code 服务端启动} 与 {@code 数据包同步} 各一枚），
+     * {@link #onServerStopped} 清空。与 {@link #WARNED_MISSING_REGISTRIES} 分开是因为两者判据不同态：
+     * 那里是「表查不到」，这里是「表在而零条目」。
+     */
+    private static final Set<String> WARNED_EMPTY_PROJECTION_STAGES = ConcurrentHashMap.newKeySet();
 
     private static boolean registered;
 
@@ -120,7 +141,11 @@ public final class DatapackRegistryWiring {
     private static void onServerStarted(MinecraftServer server) {
         WeatherTypes.invalidate();
         lastDefinitionDigest = WeatherTypes.definitionDigest(server.overworld());
-        Constants.LOG.info("[localizedrain] weather_type 定义指纹基线 = {}", Long.toHexString(lastDefinitionDigest));
+        // 「条目数」与指纹同行打印（D94 允许的同进程口径）：指纹是散列，看不出「空表」与「表缺席」，
+        // 而这两者的处置完全不同。字面串「定义指纹基线」保持连续，实机清单的针不受影响。
+        Constants.LOG.info("[localizedrain] weather_type 定义指纹基线 = {}（条目数={}；-1=表查不到 0=表在而零条目）",
+                Long.toHexString(lastDefinitionDigest), WeatherTypes.definitionCount(server.overworld()));
+        probeEmptyDefinitionProjection(server, lastDefinitionDigest, STAGE_SERVER_STARTED);
     }
 
     /**
@@ -133,6 +158,7 @@ public final class DatapackRegistryWiring {
         DimensionWindProfiles.clearLocalRegistryMirror();
         lastDefinitionDigest = 0L;
         WARNED_MISSING_REGISTRIES.clear();
+        WARNED_EMPTY_PROJECTION_STAGES.clear();
     }
 
     /**
@@ -173,6 +199,7 @@ public final class DatapackRegistryWiring {
         // 注册表在登录阶段同步，已在线客户端拿不到新定义：检测到变化时明确提示重连
         // （源线 SRC/Localizedrain.java 的 OnDatapackSyncEvent 监听器尾部那段 digest 比对）。
         long digest = WeatherTypes.definitionDigest(server.overworld());
+        probeEmptyDefinitionProjection(server, digest, STAGE_DATAPACK_SYNC);
         if (lastDefinitionDigest != 0L && digest != lastDefinitionDigest) {
             notifyDefinitionsChanged(server, digest);
         }
@@ -209,6 +236,84 @@ public final class DatapackRegistryWiring {
         Constants.LOG.warn("[localizedrain] 注册表 {} 在本次数据包同步里查不到：{}。"
                 + "若这是首次出现，请检查 mod 构造期是否调用了 DatapackRegistryWiring.register()",
                 key.identifier(), consequence);
+    }
+
+    /**
+     * RG-01 可见化（B 案）：投影「表在而零条目」且内置预设包确认已挂载时，当场打一条
+     * <b>默认日志档（{@code latest.log}）就可见</b>的 WARN，把本世界的数据包选择态现读出来。
+     *
+     * <p><b>为什么判据是这两件事的合取</b>：
+     * {@code digest == }{@link WeatherTypes#EMPTY_DEFINITION_DIGEST} 只说明「WORLD 层 {@code weather_type}
+     * 投影是空集」；{@code mount == }{@link BuiltinDatapackMount#MOUNTED} 才说明「预设包确实交给了加载器」。
+     * 两者同时成立，剩下的唯一解释就是「包进了仓库、却没进本世界的选择态」——RG-01 的实测形态正是这一种
+     * （id 被记在世界存档持久化的禁用名单里）。表整体缺席走 {@link #warnMissingRegistry}，挂载失败走
+     * {@code IPlatformHelper} 自己的 error 分支，三条各报各的态，不会互相吞，也不需要新开关来藏差异。</p>
+     *
+     * <p><b>包 id 两侧不同形，所以按后缀现读而不是拼字面量</b>：Fabric 形如
+     * {@code localizedrain:builtin_datapacks/weather_presets}，NeoForge 在外面再套一层 {@code mod/} 前缀。
+     * 日志里打印的是从 {@link PackRepository} 现读到的真实 id，也就是 {@code /datapack enable <id>}
+     * 能直接粘用的那一枚；零命中时明写「仓库里没有任何匹配 id」，按本线 C-99 口径把「没扫」与「扫了没中」
+     * 分开。</p>
+     *
+     * <p><b>为什么写「需重启」而不是「/reload 即可」</b>：26.3 的 {@code ReloadableServerRegistries#reload}
+     * 只带 RELOADABLE 层，{@code MinecraftServer#reloadResources} 复用 WorldStem 已有的注册表访问，
+     * 而本片两张表都登记在 WORLD 层（C-44）——改完选择态不重启，本投影不会变。这句话是给排查者的
+     * 硬结论，不是保守措辞。</p>
+     *
+     * @param stage 阶段名（{@link #STAGE_SERVER_STARTED}／{@link #STAGE_DATAPACK_SYNC}），同时是去重键
+     */
+    private static void probeEmptyDefinitionProjection(MinecraftServer server, long digest, String stage) {
+        if (digest != WeatherTypes.EMPTY_DEFINITION_DIGEST) {
+            return;
+        }
+        if (Services.PLATFORM.getBuiltinDatapackMount(BuiltinPresetDatapack.PACK_ID) != BuiltinDatapackMount.MOUNTED) {
+            return;
+        }
+        if (!WARNED_EMPTY_PROJECTION_STAGES.add(stage)) {
+            return;
+        }
+        Constants.LOG.warn("[localizedrain] {}：weather_type 投影为空（定义指纹 = 空集初值 {}），"
+                        + "但内置预设包已确认挂载——包里的条目没有进入本世界的 WORLD 层注册表，"
+                        + "天气类型会静默回落到内置定义。数据包选择态现读：{}。"
+                        + "若上面那枚 id 不在选中集，用 /datapack enable <id> 打开后必须重启服务端："
+                        + "本线的 weather_type 与 dimension_wind_profile 都登记在 WORLD 层，"
+                        + "/reload 不重刷 WORLD 层，只改选择态不重启不会生效。",
+                stage, Long.toHexString(digest), describePresetPackSelection(server));
+    }
+
+    /**
+     * 现读数据包仓库里与内置预设同后缀的全部条目，输出「真实 id／是否在选中集／兼容性／是否必选」，
+     * 并先给仓库规模（available／selected 总枚数）。
+     *
+     * <p>{@code 兼容性} 用 {@link Pack#getCompatibility()}：预设包的 {@code pack_format} 与本版本
+     * {@code PackFormat} 不同代时会显示成 {@code TOO_OLD} 一类，那是「包被挂上但被兼容性判断拦下」的
+     * 另一条独立线索，必须在同一条日志里看得见，否则排查者只能再开一窗。</p>
+     */
+    private static String describePresetPackSelection(MinecraftServer server) {
+        PackRepository repository = server.getPackRepository();
+        String suffix = BuiltinPresetDatapack.PACK_ID.toString();
+        Collection<String> available = repository.getAvailableIds();
+        Collection<String> selected = repository.getSelectedIds();
+        StringBuilder out = new StringBuilder(160);
+        out.append("仓库规模 available=").append(available.size())
+                .append("枚 selected=").append(selected.size()).append("枚；");
+        int hits = 0;
+        for (String id : available) {
+            if (id == null || !id.endsWith(suffix)) {
+                continue;
+            }
+            hits++;
+            Pack pack = repository.getPack(id);
+            out.append("[id=").append(id)
+                    .append(" 选中=").append(selected.contains(id))
+                    .append(" 兼容=").append(pack == null ? "未知(仓库取不到Pack)" : pack.getCompatibility())
+                    .append(" 必选=").append(pack != null && pack.isRequired())
+                    .append("]");
+        }
+        if (hits == 0) {
+            out.append("[仓库里没有任何 id 以 ").append(suffix).append(" 结尾——内置预设包没进本世界的包仓库]");
+        }
+        return out.toString();
     }
 
     /** 向全部在线玩家发重连提示，并在日志里留一条同义记录（本线尚无 lang 文件，见 {@link #MESSAGE_DEFINITIONS_CHANGED}）。 */

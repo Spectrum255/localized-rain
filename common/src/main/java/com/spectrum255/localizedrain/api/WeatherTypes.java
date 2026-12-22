@@ -194,6 +194,20 @@ public final class WeatherTypes {
      * <p>回归边界由 {@code RegistryViewGatesTest} 两枚用例守住：手抄投影常量锚（跨进程恒等）与
      * 身份哈希扰动守卫（禁止把按对象身份哈希的成分重新塞回混入基）。改动本方法的输入形式前必须同步改那两枚。</p>
      */
+    /**
+     * FNV-1a/64 的偏移初值，同时是「注册表存在但条目集为空」时 {@link #definitionDigest(Level)} 的返回值
+     * ——空集不做任何混入，循环体一次都不执行，直接把初值当结果。
+     *
+     * <p>把它提成公开常量、而不是让调用方各自抄字面量，是因为消费方需要区分<b>三</b>种投影状态：
+     * {@code 0L}＝表整体查不到（注册表没登记／镜像未装且 lookup 失败）；本值＝表在但零条目
+     * （预设包没进本世界的数据包选择态）；其余＝有定义。RG-01 的可见化判据用的正是第二态与另两态的
+     * 分叉，见 {@code DatapackRegistryWiring#probeEmptyDefinitionProjection}。</p>
+     */
+    public static final long EMPTY_DEFINITION_DIGEST = 0xCBF29CE484222325L;
+
+    /** FNV-1a/64 的素数模子，与 {@link #EMPTY_DEFINITION_DIGEST} 同源，只在混入循环里出现。 */
+    private static final long FNV_64_PRIME = 0x100000001B3L;
+
     public static long definitionDigest(Level level) {
         Registry<WeatherType> registry = registry(level);
         if (registry == null) {
@@ -207,11 +221,25 @@ public final class WeatherTypes {
             }
         }
         entries.sort(null);
-        long hash = 0xCBF29CE484222325L;
+        long hash = EMPTY_DEFINITION_DIGEST;
         for (String entry : entries) {
-            hash = (hash ^ entry.hashCode()) * 0x100000001B3L;
+            hash = (hash ^ entry.hashCode()) * FNV_64_PRIME;
         }
         return hash;
+    }
+
+    /**
+     * 当前 {@code weather_type} 投影里的条目数，只用于日志与诊断输出。
+     *
+     * <p>与 {@link #definitionDigest(Level)} 共用同一个 {@code registry(Level)}，所以两者读到的必然是
+     * 同一份投影——这是「条目数」能与「定义指纹」写在同一行、互相印证的前提。返回 {@code -1} 表示表整体
+     * 查不到，与 {@code 0}（表在而零条目）刻意不同值，因为这两种状态的原因和解法完全不同。</p>
+     *
+     * <p>本方法只做 {@code keySet().size()}，不解析任何条目、不触碰区块与群系，可安全用于启动路径。</p>
+     */
+    public static int definitionCount(Level level) {
+        Registry<WeatherType> registry = registry(level);
+        return registry == null ? -1 : registry.keySet().size();
     }
 
     /** 清空解析缓存（服务器启动、配置重载、数据包重载时调用）。 */
