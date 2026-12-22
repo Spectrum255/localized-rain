@@ -1,0 +1,233 @@
+package com.spectrum255.localizedrain.api;
+
+import com.spectrum255.localizedrain.Constants;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.Holder;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.Registry;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.Identifier;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+
+/**
+ * 天气类型注册表（数据包注册表）。
+ *
+ * <p>注册表键是 {@code localizedrain:weather_type}；内置三个类型：
+ * {@code clear}、{@code rain}、{@code thunder}。数据包可以在
+ * {@code data/<namespace>/localizedrain/weather_type/<id>.json} 里新增类型，
+ * 再用黑白名单/强制天气/风暴阶段或 {@link WeatherApi#setWeather} 使用。</p>
+ */
+public final class WeatherTypes {
+    public static final ResourceKey<Registry<WeatherType>> REGISTRY_KEY =
+            ResourceKey.createRegistryKey(Identifier.fromNamespaceAndPath(Constants.MOD_ID, "weather_type"));
+
+    public static final Identifier CLEAR_ID = id("clear");
+    public static final Identifier RAIN_ID = id("rain");
+    public static final Identifier THUNDER_ID = id("thunder");
+
+    /** 注册表缺失某个内置类型时的兜底实例（例如数据包删掉了内置 JSON）。 */
+    public static final WeatherType CLEAR_TYPE =
+            new WeatherType("weather.localizedrain.clear", false, Biome.Precipitation.NONE, false);
+    public static final WeatherType RAIN_TYPE =
+            new WeatherType("weather.localizedrain.rain", true, Biome.Precipitation.RAIN, false);
+    public static final WeatherType THUNDER_TYPE =
+            new WeatherType("weather.localizedrain.thunder", true, Biome.Precipitation.RAIN, true);
+
+    /**
+     * 天气类型标签：默认自然天气池。
+     *
+     * <p>本模组不内置任何标签文件；数据包可以在
+     * {@code data/<namespace>/tags/localizedrain/weather_type/natural.json} 里定义它。
+     * 标签不存在时回退到内置的 {@code clear}/{@code rain}/{@code thunder}，所以默认行为不变；
+     * 标签一旦存在就以标签内容为准（可以是空列表，表示默认不再自然变天）。</p>
+     */
+    public static final TagKey<WeatherType> NATURAL =
+            TagKey.create(REGISTRY_KEY, Identifier.fromNamespaceAndPath(Constants.MOD_ID, "natural"));
+
+    /** 按 id 缓存解析结果；注册表随数据包重载变化，配置重载/服务器启动时清空。 */
+    private static final Map<Identifier, WeatherType> CACHE = new ConcurrentHashMap<>();
+    private static volatile Registry<WeatherType> localRegistryMirror;
+
+    /** 内置晴天被数据包改写时只提示一次（每次 {@link #invalidate()} 后重新提示）。 */
+    private static final Set<Identifier> WARNED_BUILTIN = ConcurrentHashMap.newKeySet();
+
+    /** 天气类型自相矛盾（写了 precipitation 但 has_precipitation=false）每次重载只提示一次。 */
+    private static final Set<Identifier> WARNED_INCONSISTENT = ConcurrentHashMap.newKeySet();
+
+    private WeatherTypes() {}
+
+    private static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(Constants.MOD_ID, path);
+    }
+
+    /**
+     * 按 id 取天气类型。未知 id（例如附属模组被移除、旧存档）回退到晴天；
+     * 只读，不创建任何状态。
+     */
+    public static WeatherType byId(Level level, Identifier typeId) {
+        WeatherType resolved = resolve(level, typeId);
+        return resolved == null ? CLEAR_TYPE : resolved;
+    }
+
+    /**
+     * 按 id 取天气类型；未注册时返回 {@code null}（不回落晴天）。
+     * 只读，不创建任何状态。客户端也可用（数据包注册表会在登录时同步）。
+     */
+    public static WeatherType resolve(Level level, Identifier typeId) {
+        if (typeId == null) {
+            return null;
+        }
+        WeatherType cached = CACHE.get(typeId);
+        if (cached != null) {
+            return cached;
+        }
+        Registry<WeatherType> registry = registry(level);
+        WeatherType resolved = registry == null ? null : registry.getOptional(typeId).orElse(null);
+        if (resolved != null) {
+            resolved = resolved.withDerivedDisplayKey(typeId);
+            resolved = normalizeBuiltin(typeId, resolved);
+            CACHE.put(typeId, resolved);
+        }
+        return resolved;
+    }
+
+    /**
+     * 规范化内置类型：{@code clear} 的定义不允许被数据包改成会降水/雷暴。
+     *
+     * <p>晴天判定完全依赖 {@code CLEAR_ID} 的 id 相等（过滤器、HUD、自然池），如果 clear 同时
+     * 具备降水/雷暴能力，会出现「过滤器认为晴天、状态却在降水」的互斥状态。数据包改写时这里
+     * 强制压回晴天能力位，只保留显示名与渲染提示，并提示一次。</p>
+     */
+    private static WeatherType normalizeBuiltin(Identifier typeId, WeatherType type) {
+        if (type.precipitation() != Biome.Precipitation.NONE && !type.hasPrecipitation()
+                && WARNED_INCONSISTENT.add(typeId)) {
+            Constants.LOG.warn(
+                    "Weather type '{}' sets precipitation={} but has_precipitation=false; the capability flag wins",
+                    typeId, type.precipitation());
+        }
+        if (CLEAR_ID.equals(typeId) && (type.hasPrecipitation() || type.allowsThunder())) {
+            if (WARNED_BUILTIN.add(typeId)) {
+                Constants.LOG.warn(
+                        "Built-in weather type '{}' was overridden with precipitation/thunder; forcing it back to clear",
+                        typeId);
+            }
+            return new WeatherType(type.displayKey(), type.display(),
+                    false, Biome.Precipitation.NONE, false,
+                    type.particle(), type.sound(), type.particleCount(), type.soundIntervalTicks(),
+                    type.visuals(), type.effects(), type.extra(), type.requiresSkylight(), type.skylight(),
+                    type.lifecycle(), type.next());
+        }
+        return type;
+    }
+
+    /** 注册表里的全部天气类型 id，按注册顺序（数据包合并后）。 */
+    public static List<Identifier> ids(Level level) {
+        Registry<WeatherType> registry = registry(level);
+        return registry == null ? List.of() : List.copyOf(registry.keySet());
+    }
+
+    /** 是否为内置的三个类型（内置类型走原版雨/雷通道，HUD 用原版天气行）。 */
+    public static boolean isBuiltin(Identifier typeId) {
+        return CLEAR_ID.equals(typeId) || RAIN_ID.equals(typeId) || THUNDER_ID.equals(typeId);
+    }
+
+    /** 1.7.0 起随模组附带、默认不参与自然生成的新增预设类型。 */
+    private static final Set<Identifier> PRESET_IDS = Set.of(
+            id("snow"), id("blizzard"), id("sandstorm"), id("fog"), id("overcast"),
+            id("ashstorm"), id("soulmist"), id("voidstorm"), id("voidhaze"));
+
+    /** 是否为内置新增天气预设（默认关闭，由 {@code enableBuiltinPresets} 控制是否进入自然池）。 */
+    public static boolean isPreset(Identifier typeId) {
+        return PRESET_IDS.contains(typeId);
+    }
+
+    /**
+     * 默认自然天气池：优先使用 {@link #NATURAL} 标签；标签不存在时回退到内置的晴/雨/雷。
+     * 标签存在但为空，表示默认不再自然变天。
+     */
+    public static List<Identifier> naturalIds(Level level) {
+        Registry<WeatherType> registry = registry(level);
+        if (registry != null) {
+            Optional<HolderSet.Named<WeatherType>> tag = registry.get(NATURAL);
+            if (tag.isPresent()) {
+                return collect(tag.get());
+            }
+        }
+        return List.of(CLEAR_ID, RAIN_ID, THUNDER_ID);
+    }
+
+    /** 解析天气类型标签；标签未定义时返回空列表。 */
+    public static List<Identifier> tagIds(Level level, Identifier tagId) {
+        Registry<WeatherType> registry = registry(level);
+        if (registry == null) {
+            return List.of();
+        }
+        Optional<HolderSet.Named<WeatherType>> tag = registry.get(TagKey.create(REGISTRY_KEY, tagId));
+        return tag.map(WeatherTypes::collect).orElse(List.of());
+    }
+
+    /**
+     * 当前注册表里全部天气类型的内容指纹（id + 记录哈希，按 id 排序后混入）。
+     *
+     * <p>用途：{@code /reload} 后比较数据包定义是否真的变了。{@code localizedrain:weather_type} 是
+     * 登录/配置阶段同步的数据包注册表，服务端重载不会重新同步给已在线客户端；本模组只能在检测到变化时
+     * 提示玩家重连，而不是假装新定义已经生效。
+     */
+    public static long definitionDigest(Level level) {
+        Registry<WeatherType> registry = registry(level);
+        if (registry == null) {
+            return 0L;
+        }
+        List<String> entries = new ArrayList<>();
+        for (Identifier id : registry.keySet()) {
+            WeatherType type = registry.getOptional(id).orElse(null);
+            if (type != null) {
+                entries.add(id + "=" + type.hashCode());
+            }
+        }
+        entries.sort(null);
+        long hash = 0xCBF29CE484222325L;
+        for (String entry : entries) {
+            hash = (hash ^ entry.hashCode()) * 0x100000001B3L;
+        }
+        return hash;
+    }
+
+    /** 清空解析缓存（服务器启动、配置重载、数据包重载时调用）。 */
+    public static void invalidate() {
+        CACHE.clear();
+        WARNED_BUILTIN.clear();
+        WARNED_INCONSISTENT.clear();
+    }
+
+    public static void setLocalRegistryMirror(Registry<WeatherType> registry) {
+        localRegistryMirror = registry;
+        invalidate();
+    }
+
+    public static void clearLocalRegistryMirror() {
+        localRegistryMirror = null;
+        invalidate();
+    }
+
+    private static Registry<WeatherType> registry(Level level) {
+        Registry<WeatherType> mirror = localRegistryMirror;
+        if (mirror != null) return mirror;
+        return level == null ? null : level.registryAccess().lookup(REGISTRY_KEY).orElse(null);
+    }
+
+    private static List<Identifier> collect(HolderSet.Named<WeatherType> tag) {
+        List<Identifier> ids = new ArrayList<>();
+        for (Holder<WeatherType> holder : tag) {
+            holder.unwrapKey().map(ResourceKey::identifier).ifPresent(ids::add);
+        }
+        return List.copyOf(ids);
+    }
+}

@@ -1,0 +1,121 @@
+plugins {
+    id 'multiloader-common'
+}
+
+configurations {
+    commonJava {
+        canBeResolved = true
+    }
+    commonResources {
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    compileOnly(project(':common')) {
+        def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+        attributes {
+            attribute(loaderAttribute, 'common')
+        }
+    }
+    commonJava(project(path: ':common', configuration: 'commonJava'))
+    commonResources(project(path: ':common', configuration: 'commonResources'))
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn(configurations.commonJava)
+    source(configurations.commonJava)
+}
+
+processResources {
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources)
+}
+
+tasks.named('javadoc', Javadoc).configure {
+    dependsOn(configurations.commonJava)
+    source(configurations.commonJava)
+}
+
+tasks.named('sourcesJar', Jar) {
+    dependsOn(configurations.commonJava)
+    from(configurations.commonJava)
+    dependsOn(configurations.commonResources)
+    from(configurations.commonResources)
+}
+
+// ---------------------------------------------------------------------------
+// G2-P2 item 2: smoke-run fixture plumbing. Definition only — nothing here starts a game, and nothing
+// here is wired into `build`. Each loader module declares its own isolated run directory
+// (fabric: loom.runs.smoke -> runs/smoke; neoforge: neoForge.runs.smoke -> runs/smoke), so a smoke pass
+// can never touch the development存档 in runs/client. Both run/ and runs/ are gitignored.
+//
+// Why a seeded options.txt is part of the fixture: in MC 26.3 the accessibility onboarding is ON by
+// default (net/minecraft/client/Options.java:994 `public boolean onboardAccessibility = true;`) and
+// Gui.java:410 renders that modal over the title screen, which is exactly what an automated
+// "did it reach the main menu?" smoke has to get past. Writing that single key is enough because
+// Options.java:1665 reads it through access.process("onboardAccessibility", default) — every option not
+// present in the file keeps its vanilla default. Cross-checked against the real run directories:
+// fabric/runs/client/options.txt:110 and neoforge/runs/client/options.txt:110 both carry
+// "onboardAccessibility:false" after a manual first launch.
+//
+// CC rule honoured: the file path and project path are captured into configuration-time locals above;
+// the doLast closure never reads a script dynamic property (that is what bit us in multiloader-common).
+def smokeOptionsFile = layout.projectDirectory.file('runs/smoke/options.txt').asFile
+def smokeProjectPath = project.path
+def smokeSeedLine = 'onboardAccessibility:false'
+
+tasks.register('seedSmokeRunDir') {
+    group = 'localizedrain smoke'
+    description = "${smokeProjectPath}: create runs/smoke and seed options.txt (${smokeSeedLine}) so the smoke client reaches the title screen behind the accessibility onboarding modal."
+    // Declared as an output so repeated invocations report UP-TO-DATE instead of rewriting the file.
+    outputs.file(smokeOptionsFile)
+    doLast {
+        smokeOptionsFile.parentFile.mkdirs()
+        if (!smokeOptionsFile.exists()) {
+            smokeOptionsFile.text = "${smokeSeedLine}\n"
+            println "seedSmokeRunDir: wrote ${smokeOptionsFile}"
+        } else if (smokeOptionsFile.readLines().findAll { it.trim() == smokeSeedLine }.isEmpty()) {
+            smokeOptionsFile.append("${smokeSeedLine}\n")
+            println "seedSmokeRunDir: appended '${smokeSeedLine}' to ${smokeOptionsFile}"
+        } else {
+            println "seedSmokeRunDir: ${smokeOptionsFile} already contains '${smokeSeedLine}'"
+        }
+    }
+}
+
+// Lazy hook: loom / moddev register their run tasks after this plugin block runs, so the name is
+// matched at realisation time instead of tasks.named() at configuration time. Only runSmoke is touched;
+// runClient / runServer / runData keep their existing behaviour.
+tasks.configureEach { t ->
+    if (t.name == 'runSmoke') {
+        t.dependsOn('seedSmokeRunDir')
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D42 (2026-12-22) -- run-dependency scope names: the Fabric half of D36 is corrected. It lands at the END of this file on purpose.
+// gradle.properties was the first choice, but README's 网络 section pins :111 and :122-126 inside that file, so inserting anything above
+// those lines would silently stale a shipped anchor (the defect class this round exists to remove); appending here also leaves the
+// loader anchors the ledgers cite (this file's :16-19, :30-32, :47-94) exactly where they are.
+//
+// D36 decided that a dev-run-only mod dependency is expressed per loader, and named the Fabric side `modLocalRuntime`.
+// That name does not exist on this line. Measured here (loom 1.18.1, Gradle 9.7.1, MC 26.3), reports only -- no test
+// task and no run task was involved:
+//   ./gradlew :fabric:dependencies --configuration modLocalRuntime   -> exit 1:
+//       "configuration 'modLocalRuntime' not found in configuration container for project ':fabric'.
+//        Some candidates are: 'localRuntime'."
+//   ./gradlew :fabric:dependencies --configuration modImplementation -> exit 1 (same shape, candidates: 'implementation')
+//   ./gradlew :fabric:dependencies --configuration localRuntime      -> exit 0 ("Project ':fabric'" / "localRuntime" / "No dependencies")
+// Enumerating every configuration of :fabric (46 names) shows NO dependency scope of the mod<Scope> family at all --
+// the only two entries containing "mod" are loom-internal artifact configs (modCompileClasspath, modCompileClasspathMapped).
+// The offline read agrees: fabric-loom 1.18.1's Constants$Configurations defines LOCAL_RUNTIME, not MOD_LOCAL_RUNTIME.
+//
+// Consequences, both sides stated (this file is shared, so there is no per-loader landing point for a comment):
+//   * NeoForge half of D36 stands unchanged -- dev-run-only content goes on :neoforge as `runtimeOnly`.
+//   * Fabric half of D36 is `localRuntime`, not `modLocalRuntime`. The open question D36 left ("does the mod<Scope>
+//     family exist under this loom?") is now CLOSED: it does not. Plain scopes (implementation/compileOnly/runtimeOnly/
+//     include) plus localRuntime are what :fabric offers.
+//   * NOT part of this change: no sodium/iris/localRuntime dependency line is written into any build.gradle here. That is
+//     G3-1, which first needs coordinate reachability under the D30 proxy ruling; this block records the name only.
+// ---------------------------------------------------------------------------

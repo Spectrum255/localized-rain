@@ -1,0 +1,44 @@
+# ---------------------------------------------------------------------------------------------
+# 换行基线（G2-P3 定稿）：本仓库所有文本文件以 LF 为准。
+#
+# 为什么要显式写规则而不是靠 git 配置：本仓库实测 core.autocrlf=true，且它来自 Git for Windows 的
+# 系统级配置（不是本仓库、也不是用户全局）：
+#   git config --show-origin --get core.autocrlf   ->  file:D:/Program Files/Git/etc/gitconfig  true
+#   git config --local  --get core.autocrlf        ->  （未设置，exit 1）
+#   git config --global --get core.autocrlf        ->  （未设置，exit 1）
+# autocrlf 会在 checkout 时把 LF 改写成 CRLF、在 add 时改回 LF，效果随「谁最后写文件」漂移；
+# 而 .gitattributes 的属性优先级高于 core.autocrlf，所以基线写在这里才稳定。
+# 本席无权改任何 git 配置（红线），故只改本文件。
+# ---------------------------------------------------------------------------------------------
+
+# 默认：能识别为文本的就按文本处理，索引与工作区都存 LF。
+* text=auto eol=lf
+
+# 真正的二进制载荷，禁止任何文本归一化（被改一个字节就坏）。
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.ogg  binary
+*.wav  binary
+*.ttf  binary
+*.jar  binary
+*.class binary
+gradle/wrapper/gradle-wrapper.jar binary
+
+# 脚本类要显式钉住：gradlew 是 shebang 脚本，Windows 上也由 Git Bash / CI 直接执行，必须 LF；
+# gradlew.bat 是 cmd 批处理，CRLF 才是 Windows 原生形态。
+gradlew      text eol=lf
+gradlew.bat  text eol=crlf
+*.sh         text eol=lf
+*.bat        text eol=crlf
+*.cmd        text eol=crlf
+
+# Disable autocrlf on generated files, they always generate with LF
+# Add any extra files or paths here to make git stop saying they
+# are changed when only line endings change.
+# （本线当前没有 src/generated 目录——数据生成尚未接进构建；这两条规则是给 datagen 接入后的
+#  缓存与产物预留的，现在为空操作。）
+src/generated/**/.cache/* text eol=lf
+src/generated/**/*.json text eol=lf

@@ -1,0 +1,611 @@
+name: Build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  # MC 26.3 requires a Java 25 runtime; the jars are compiled with options.release = 25 either way.
+  # gradle.properties sets java_toolchain_version=26 because JDK 26.0.1 is the JAVA_HOME on the
+  # maintainer's machine; a JDK 25 (Temurin 25.0.5+8) is present there only as a Gradle-provisioned copy
+  # under ~/.gradle/jdks, so a fresh runner cannot assume one. On CI we pin the toolchain to the JDK we
+  # actually install below, so the build never depends on Foojay auto-download. Override is done with -P
+  # (command line wins over gradle.properties). The local-26 / CI-25 split is only about the compiler;
+  # what ships must agree, and "Verify shipped bytecode target" asserts class-file major 69 (Java 25)
+  # on every shipped class, so a drift of the release target fails here rather than on a Java 25 server.
+  CI_JAVA: '25'
+  # gradle.properties also carries five machine-local proxy systemProp entries (127.0.0.1:7890) needed
+  # on this developer's DNS-poisoned network. A runner has no such listener, so the proxy system
+  # properties are cleared with -D (verified locally that -D beats systemProp.* in gradle.properties:
+  # a probe printing System.getProperty gave [127.0.0.1] without the flag and [] with it) instead of
+  # keeping a second copy of the build config per environment. The network rationale is recorded in the
+  # maintainer's internal round ledger, which is deliberately not published with this repository.
+  NO_PROXY_ARGS: -Dhttp.proxyHost= -Dhttps.proxyHost=
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # fetch-depth 0 + fetch-tags: the YYMMDDNN build-version scheme is not live on this line yet —
+          # the version still comes from gradle.properties (`version=`, currently the template value
+          # 0.0.0-dev), and nothing here publishes (repository creation, tags and pushes are all
+          # maintainer actions). History and tag refs are fetched anyway so a future scheme port reads
+          # them from this same checkout configuration instead of needing a second job.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup JDK ${{ env.CI_JAVA }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.CI_JAVA }}
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # The repository has been git-initialised but has no commit yet, so gradlew's executable bit is
+      # not in the index. Keep this step until the first commit; then run
+      # `git update-index --chmod +x gradlew` and delete this step.
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      # Repository-content boundary: only what a build needs is published here. docs/ and **/src/test/ are
+      # gitignored, so a clean clone carries zero test sources and no unit gate can run on this runner.
+      # This step records that fact instead of asserting against it (asserting is what made the old
+      # "Verify tests actually executed" step fail on a perfectly good build). It is also the drift signal:
+      # if a future commit publishes test sources again, the count below goes non-zero and both the `-x test`
+      # exclusion in Build and the missing result-file assertion have to be revisited together.
+      # Counting basis (G3-0): every number below comes from `git ls-files --cached --others --exclude-standard`,
+      # i.e. the build-visible/tracked face. The previous version of this step mixed two faces under one label:
+      # `find docs -name '*.md'` counted RECURSIVELY on the working tree (41 files locally, of which 8 live under
+      # docs/evidence/) while the split-fingerprint tool reports the TOP-LEVEL face (33 files); and both were
+      # labelled "in clone", which was not even true locally because this repository has no commit yet, so the
+      # command ran against an uncommitted working tree. Tracked-face counts answer the question CI actually cares
+      # about -- "what would a fresh clone see" -- and are 0 by construction while docs/ and src/test/ stay ignored.
+      - name: Report repository shape
+        run: |
+          set -euo pipefail
+          tracked=$(git ls-files --cached --others --exclude-standard | wc -l)
+          tests=$(git ls-files --cached --others --exclude-standard -- '*/src/test/*' | wc -l)
+          docs=$(git ls-files --cached --others --exclude-standard -- 'docs' | wc -l)
+          echo "build-visible files=$tracked tracked test sources=$tests tracked docs files=$docs"
+          {
+            echo '## Repository shape'
+            echo "- build-visible files: $tracked"
+            echo "- tracked test sources: $tests"
+            echo "- tracked docs files: $docs"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$tests" -gt 0 ] || [ "$docs" -gt 0 ]; then
+            echo "::warning::this repository publishes test sources or docs/; the no-test-source assumptions in this file are stale"
+          fi
+
+      # --configuration-cache is enabled deliberately, and it has already earned its place: turning it on
+      # locally surfaced a real defect in build-logic (a copy-spec closure reading the dynamic property
+      # mod_id died only under the cache, MissingPropertyException at ClosureCodec$BrokenScript.getProperty),
+      # which is fixed in multiloader-common.gradle by capturing the value at configuration time. Keep the
+      # flag as regression signal: on a runner the entry is cold every run (setup-gradle caches ~/.gradle,
+      # not the project's .gradle directory), so this buys correctness checking rather than speed.
+      # Measured locally on this line: clean build storing the entry 53s (toolchain 26) / 1m8s (toolchain 25),
+      # a run that reused the entry finished in 13s, and a back-to-back identical `build` re-stores in ~24s
+      # because the previous build created output files ("file system entry ... has been created"). Those
+      # numbers include :common:test; the task selection below runs strictly less work.
+      # Build-task choice (G2-P8), and why the two alternatives were rejected:
+      #   - plain `build` would also be green, because a Test task whose testClassesDirs is empty is
+      #     skipped as NO-SOURCE before Gradle 9's failOnNoDiscoveredTests can fire. That is measured on
+      #     this line, not assumed: while common still had test sources, fabric and neoforge were already
+      #     NO-SOURCE and `build` stayed green with the strict default on
+      #     (build-logic/src/main/groovy/multiloader-common.gradle:209-213). `-x test` is preferred over
+      #     relying on that skip because it states the intent, and because it stops the public runner from
+      #     resolving JUnit from Maven Central — the MavenCentralTestOnly repository exists only to serve
+      #     the test source set that this repository does not publish.
+      #   - `assemble` was rejected: it also drops whatever `check` contributes apart from `test` (today
+      #     nothing, later possibly plugin validations), and it would make CI differ from the command a
+      #     contributor types. jar / -sources.jar / -javadoc.jar are attached to `assemble`, not to `check`
+      #     (multiloader-common.gradle:14-15), so the six artifacts every verification step below reads are
+      #     produced either way — the choice does not weaken artifact, metadata, mixin or platform coverage.
+      #   - Consequence to keep in mind: no unit gate runs in CI. The source-level gates live in the
+      #     maintainer's workset, and CI guards the shipped product instead; the class-file major-version
+      #     assertion that used to live in a smoke test was moved into the CI step named
+      #     "Verify shipped bytecode target" for exactly that reason.
+      - name: Build
+        run: >
+          ./gradlew build -x test --no-daemon --stacktrace --configuration-cache
+          -Pjava_toolchain_version=${{ env.CI_JAVA }}
+          ${{ env.NO_PROXY_ARGS }}
+
+      # (G2-P8) The former "Verify tests actually executed" step is removed, not commented out. In a clean
+      # clone of this repository it can only ever fail: `:common:test` is NO-SOURCE, so no
+      # common/build/test-results/test/*.xml document exists and `test "${tests:-0}" -gt 0` was red on every
+      # push. Replacement coverage — every item below reads build outputs or sources, never the test set:
+      #   Verify shipped bytecode target     : all shipped classes are major 69 (Java 25); embedded class
+      #                                        count equal on both loader jars and >= 80 (measured 112/112)
+      #   Verify dual-loader artifacts       : both jars exist, identical version tail, that tail matches
+      #                                        gradle.properties, no ${} residue, services provider names a
+      #                                        compiled class, common ships no provider
+      #   Verify platform abstraction boundary: common stays loader-free, 25 required hooks in all three
+      #                                        modules, both helpers declare the same method set
+      #   Verify mixin pin matches the loader runtime / Verify shipped jar metadata: resolved graphs vs the
+      #                                        pins, mixin configs and their classes present in the jar,
+      #                                        entrypoint present, LICENSE byte-identical, server hygiene
+      # Restore condition: if **/src/test/ is ever published again, drop `-x test` from Build and put the
+      # JUnit XML assertion back here (the workset copy of these tests is the reference).
+
+      # Kept as a channel, downgraded from a gate: with no test sources Gradle creates no
+      # common/build/test-results directory at all, so `if-no-files-found: error` failed this step on every
+      # push (the second guaranteed red point after the removed assertion — not called out in the tasking,
+      # found while walking the steps). `warn` still uploads the report whenever one exists, i.e. for a
+      # workset build or a fork that publishes its tests, and costs nothing when none does.
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: localizedrain-test-report
+          path: common/build/test-results/test/
+          if-no-files-found: warn
+
+      # Both loader artifacts must exist and must carry the same version string, else the release is
+      # half-built. if-no-files-found: error makes a missing artifact fail instead of pass silently.
+      - name: Verify dual-loader artifacts
+        run: |
+          set -euo pipefail
+          ls -l fabric/build/libs/*.jar neoforge/build/libs/*.jar
+          test -n "$(ls fabric/build/libs/localizedrain-fabric-*.jar)"
+          test -n "$(ls neoforge/build/libs/localizedrain-neoforge-*.jar)"
+          # The version string (everything between the module name and .jar) must be identical on both
+          # loader jars, else a release ships two different builds. withSourcesJar/withJavadocJar put
+          # -sources and -javadoc jars in the same directory, so they must be filtered out first.
+          fv=$(ls fabric/build/libs/localizedrain-fabric-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$' | sed -E 's|.*localizedrain-fabric-||; s|\.jar$||')
+          nv=$(ls neoforge/build/libs/localizedrain-neoforge-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$' | sed -E 's|.*localizedrain-neoforge-||; s|\.jar$||')
+          echo "artifact versions: fabric=[$fv] neoforge=[$nv]"
+          test -n "$fv" && test "$fv" = "$nv"
+          # The file-name tail must be what gradle.properties declares, not merely self-consistent:
+          # multiloader-common.gradle:7 sets archivesName = "${mod_id}-${project.name}-${minecraft_version}"
+          # and Gradle appends project.version, so the expected tail is "${minecraft_version}-${version}".
+          # Catches the version property being edited on one module only, or a stale -P override.
+          gp_mc=$(grep -E '^minecraft_version=' gradle.properties | cut -d= -f2- | tr -d '\r')
+          gp_ver=$(grep -E '^version=' gradle.properties | cut -d= -f2- | tr -d '\r')
+          echo "gradle.properties expects tail [${gp_mc}-${gp_ver}]"
+          test "$fv" = "${gp_mc}-${gp_ver}" \
+            || { echo "::error::jar file names do not carry the gradle.properties version"; exit 1; }
+          # Expanded metadata must not contain unexpanded template placeholders.
+          for f in fabric/build/resources/main/fabric.mod.json \
+                   fabric/build/resources/main/pack.mcmeta \
+                   neoforge/build/resources/main/META-INF/neoforge.mods.toml \
+                   neoforge/build/resources/main/pack.mcmeta \
+                   common/build/resources/main/pack.mcmeta; do
+            if grep -q '\${' "$f"; then
+              echo "ERROR: unexpanded placeholder in $f"
+              grep -n '\${' "$f"
+              exit 1
+            fi
+          done
+          echo "OK: no \${} residue in expanded metadata"
+
+          # Platform abstraction boundary: each loader module must ship exactly one IPlatformHelper
+          # provider, and the FQN written into the services file must name a class that was actually
+          # compiled in that module. Guards against the template's com.example.ExampleMod residue and
+          # against a renamed helper whose services file was forgotten (silent runtime ServiceConfigurationError).
+          SVC=META-INF/services/com.spectrum255.localizedrain.platform.services.IPlatformHelper
+          for m in fabric neoforge; do
+            f="$m/build/resources/main/$SVC"
+            test -s "$f" || { echo "ERROR: $f missing or empty"; exit 1; }
+            impl=$(tr -d '\r' < "$f" | head -1)
+            case "$impl" in
+              com.spectrum255.localizedrain.*) ;;
+              *) echo "ERROR: $m declares unexpected provider '$impl'"; exit 1 ;;
+            esac
+            cls="$m/build/classes/java/main/$(echo "$impl" | tr '.' '/').class"
+            test -f "$cls" || { echo "ERROR: $m declares $impl but no $cls exists"; exit 1; }
+            echo "OK: $m provider = $impl"
+          done
+          # common must NOT ship one (the implementation belongs to the loader side only).
+          test ! -e "common/build/resources/main/$SVC" || { echo "ERROR: common ships a provider"; exit 1; }
+          echo "OK: common ships no IPlatformHelper provider"
+
+      # Bytecode-target guard (G2-P8; this is the assertion that replaces the removed test-execution gate,
+      # and it is the CI copy of what the deleted smoke test checked). gradle.properties pins
+      # java_version=25 for options.release, while the compiler is toolchain 26 locally and 25 on CI
+      # (-Pjava_toolchain_version): the one thing all three must agree on is the major version of the
+      # bytes that ship — 69 == Java 25, the runtime MC 26.3 needs. javap is invoked once per jar (112
+      # class names as arguments) and comes from the JDK installed by Setup JDK, so it can read major 69
+      # without extra tooling. Measured locally 2026-12-21 against the 12:03 build outputs: 112/112 classes
+      # report major 69 in both loader jars, magic CAFEBABE on every file, counts equal (112 = 112), exit 0.
+      - name: Verify shipped bytecode target
+        run: |
+          set -euo pipefail
+          fj=$(ls fabric/build/libs/localizedrain-fabric-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$')
+          nj=$(ls neoforge/build/libs/localizedrain-neoforge-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$')
+          rm -rf /tmp/bt-fabric /tmp/bt-neoforge
+          unzip -oq "$fj" -d /tmp/bt-fabric
+          unzip -oq "$nj" -d /tmp/bt-neoforge
+          counts=""
+          for d in /tmp/bt-fabric /tmp/bt-neoforge; do
+            names=$(cd "$d" && find . -name '*.class' | sed 's|^\./||; s|\.class$||; s|/|.|g')
+            n=$(printf '%s\n' "$names" | grep -c .)
+            m69=$(javap -v -cp "$d" $names 2>/dev/null | grep -c 'major version: 69' || true)
+            echo "$d: class files=$n with major version 69 = $m69"
+            test "$n" -gt 0 || { echo "::error::$d ships no class file"; exit 1; }
+            test "$n" -eq "$m69" \
+              || { echo "::error::$d ships $((n - m69)) class files that are not Java 25 (major 69)"; exit 1; }
+            counts="$counts $n"
+          done
+          # Word-splitting on purpose: $1 is the fabric count, $2 the neoforge one.
+          set -- $counts
+          # Both loader jars embed the same common source set, so their counts must be identical; a
+          # one-sided loss of the injection (multiloader-loader.gradle) shows up here even if the metadata
+          # step's IPlatformHelper probe were bypassed. The 80 floor sits far below the measured 112 and far
+          # above the ~10 a collapsed injection would leave (fabric/neoforge ship 4 source files each),
+          # so it fails loudly on an incomplete jar without punishing ordinary growth.
+          test "$1" -eq "$2" || { echo "::error::loader jars embed different class counts ($1 vs $2)"; exit 1; }
+          test "$1" -ge 80 || { echo "::error::only $1 classes shipped — the common injection looks incomplete"; exit 1; }
+          echo "OK: both loader jars ship $1 classes, every one of them major 69 (Java 25)"
+
+      # Platform abstraction boundary guard (G2-P1). Two independent checks, both read-only:
+      #   (1) common/src/main/java must stay loader-free — no net.neoforged.*/net.fabricmc.* import.
+      #       Everything loader-specific belongs behind IPlatformHelper, and the moment a business file
+      #       imports a loader API the common jar stops compiling on the other side.
+      #   (2) The abstraction surface itself: javap on the compiled interface, per module, must show all
+      #       required hooks, and the two implementations must declare the same set of public method
+      #       names. A hook that only landed on one side, or an interface trimmed back to the upstream
+      #       template, fails the job here instead of at runtime on the other loader.
+      # javap ships with the JDK that setup-java installed above, so no extra tooling is required.
+      # Measured on this line (2026-12-21, build outputs of 12:03): green — 25 hooks x3 modules, both
+      # helpers declare the same 24 public methods, exit 0. The step compares the two method *sets*; it
+      # does not assert the count, so widening the platform surface needs no CI edit.
+      # Negative control: injecting a nonexistent hook into the required list yields three ERROR lines, exit 1.
+      - name: Verify platform abstraction boundary
+        run: |
+          set -euo pipefail
+          echo '::group::common stays loader-free'
+          if grep -rnE '^import (net\.neoforged|net\.fabricmc)\.' common/src/main/java; then
+            echo "::error::common/src/main/java imports loader APIs — move them behind IPlatformHelper"
+            exit 1
+          fi
+          echo "OK: 0 loader imports under common/src/main/java"
+          echo '::endgroup::'
+
+          echo '::group::platform hook symmetry'
+          IFACE=com.spectrum255.localizedrain.platform.services.IPlatformHelper
+          REQUIRED="getPlatformName isModLoaded isDevelopmentEnvironment isClient isDedicatedServer getModVersion getConfigDirectory getModConfigDirectory getWorldConfigDirectory onConfigReload registerDatapackRegistry registerPlayPayload hasSendChannel sendToPlayer sendToServer registerCommand onChunkLoad onChunkUnload onLevelUnload onServerStarted onServerStopped onDatapackSync onTagsReload registerBuiltinDatapack getRenderBackend"
+          total=$(printf '%s\n' $REQUIRED | wc -l)
+          fail=0
+          for target in common:common/build/classes/java/main fabric:fabric/build/classes/java/main neoforge:neoforge/build/classes/java/main; do
+            m="${target%%:*}"; cp="${target#*:}"
+            out=$(javap -cp "$cp" "$IFACE" 2>/dev/null || true)
+            [ -n "$out" ] || { echo "::error::$m cannot resolve $IFACE (no compiled output?)"; exit 1; }
+            miss=""
+            for h in $REQUIRED; do
+              printf '%s\n' "$out" | grep -qE "[[:space:]]$h\(" || miss="$miss $h"
+            done
+            if [ -n "$miss" ]; then
+              echo "::error::$m $IFACE is missing required hook(s):$miss"
+              fail=1
+            else
+              echo "OK: $m declares all $total required hooks"
+            fi
+          done
+          sigset() { javap -cp "$1" "$2" | sed -n 's/^[[:space:]]*public .*[[:space:]]\([A-Za-z0-9_]\{1,\}\)(.*/\1/p' | sort -u; }
+          fs=$(sigset fabric/build/classes/java/main com.spectrum255.localizedrain.platform.FabricPlatformHelper)
+          ns=$(sigset neoforge/build/classes/java/main com.spectrum255.localizedrain.platform.NeoForgePlatformHelper)
+          if [ "$fs" != "$ns" ]; then
+            echo "::error::FabricPlatformHelper and NeoForgePlatformHelper declare different method sets"
+            diff <(printf '%s\n' "$fs") <(printf '%s\n' "$ns") || true
+            fail=1
+          else
+            echo "OK: both implementations declare the same $(printf '%s\n' "$fs" | wc -l) public methods"
+          fi
+          test "$fail" -eq 0
+          echo '::endgroup::'
+
+      # Mixin pin guard (G2-P2). :common compiles its mixin/MixinExtras annotations against the
+      # mixin_version / mixinextras_version pins in gradle.properties. Those pins are only correct while
+      # they equal what the two loaders actually put on the runtime classpath — this line shipped
+      # 0.17.3/0.5.3 in common against 0.17.5/0.5.5 at runtime for a whole sprint, silently, because
+      # nothing compared the two. The check reads the resolved graphs (not a hand-kept table), so the
+      # next Fabric loader or NeoForge bump that moves mixin under us fails here instead of at runtime.
+      # Provenance of the expected values, for the record:
+      #   fabric-loader 0.20.1 graph   -> net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7
+      #                                    io.github.llamalad7:mixinextras-fabric:0.5.5
+      #   neoforge 26.3.0.119 pom      -> net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7
+      #                                    io.github.llamalad7:mixinextras-neoforge:0.5.5
+      #   (mixinextras-neoforge reaches the game through FML's additional jars, so it shows up in the
+      #    run classpath and the pom, not in Gradle's neoforge runtimeClasspath — the uniqueness check
+      #    below therefore governs both loader sides through the fabric graph and the shared sponge-mixin
+      #    node, and the run logs are the physical cross-check.)
+      - name: Verify mixin pin matches the loader runtime
+        run: |
+          set -euo pipefail
+          want_mixin=$(sed -n 's/^mixin_version=//p' gradle.properties | tr -d '\r')
+          want_extras=$(sed -n 's/^mixinextras_version=//p' gradle.properties | tr -d '\r')
+          echo "gradle.properties pins: mixin=[$want_mixin] mixinextras=[$want_extras]"
+          test -n "$want_mixin" && test -n "$want_extras" || { echo "::error::mixin pin missing from gradle.properties"; exit 1; }
+          ./gradlew :common:dependencies --configuration compileClasspath \
+                    --no-daemon --console=plain -Pjava_toolchain_version=${{ env.CI_JAVA }} \
+                    ${{ env.NO_PROXY_ARGS }} > /tmp/common-compile-graph.txt
+          ./gradlew :fabric:dependencies :neoforge:dependencies --configuration runtimeClasspath \
+                    --no-daemon --console=plain -Pjava_toolchain_version=${{ env.CI_JAVA }} \
+                    ${{ env.NO_PROXY_ARGS }} > /tmp/loader-runtime-graph.txt
+
+          echo '::group:::common actually compiles against the pins'
+          grep -q "net.fabricmc:sponge-mixin:$want_mixin" /tmp/common-compile-graph.txt \
+            || { echo "::error:::common compileClasspath does not resolve sponge-mixin:$want_mixin"; grep -n 'sponge-mixin' /tmp/common-compile-graph.txt; exit 1; }
+          grep -q "io.github.llamalad7:mixinextras-common:$want_extras" /tmp/common-compile-graph.txt \
+            || { echo "::error:::common compileClasspath does not resolve mixinextras-common:$want_extras"; grep -n 'mixinextras' /tmp/common-compile-graph.txt; exit 1; }
+          echo "OK: :common compileClasspath carries sponge-mixin:$want_mixin and mixinextras-common:$want_extras"
+          echo '::endgroup::'
+
+          echo '::group::loader runtime graphs agree with the pins'
+          fail=0
+          # A graph line can be "coord:1.2.3", "coord:1.2.3 -> 1.2.5" (conflict resolution) or
+          # "coord:1.2.3 (*)" (dedup). $1 is a group/artifact PREFIX (mixinextras has -common/-fabric/
+          # -neoforge variants), so the tail up to the version colon is matched with [^:]*.
+          resolved_versions() {
+            grep -oE "$1[^ ]*:[^ ]+( -> [^ ]+)?" "$2" | sed -E 's/.* -> //; s/^[^:]+:[^:]+://' | sort -u
+          }
+          for art in 'net\.fabricmc:sponge' 'io\.github\.llamalad7:mixinextras'; do
+            vers=$(resolved_versions "$art" /tmp/loader-runtime-graph.txt)
+            n=$(printf '%s\n' "$vers" | grep -c .)
+            echo "$art -> runtime version(s): $(printf '%s' "$vers" | tr '\n' ' ')"
+            test "$n" -eq 1 || { echo "::error::$art resolves to $n different versions on the loader classpaths"; fail=1; continue; }
+            case "$art" in
+              *sponge*) want="$want_mixin" ;;
+              *) want="$want_extras" ;;
+            esac
+            # mixinextras is published as -common/-fabric/-neoforge variants of the same release;
+            # the pom/graphs may carry any of them, so compare the numeric tail, not the artifact id.
+            got=$(printf '%s' "$vers")
+            if [ "$got" != "$want" ] && [ "${got%%+*}" != "${want%%+*}" ]; then
+              echo "::error::loader runtime carries $art version [$got], gradle.properties pins [$want]"
+              fail=1
+            else
+              echo "OK: $art matches the pin ($want)"
+            fi
+          done
+          # The pre-G2-P2 values must be fully gone from both graphs; a lingering 0.17.3/0.5.3 node means
+          # something still depends on the old compile target.
+          if grep -qE 'sponge-mixin:0\.17\.3|mixinextras-[a-z]*:0\.5\.3' /tmp/common-compile-graph.txt /tmp/loader-runtime-graph.txt; then
+            echo "::error::stale pre-G2-P2 mixin version still resolves"
+            grep -nE 'sponge-mixin:0\.17\.3|mixinextras-[a-z]*:0\.5\.3' /tmp/common-compile-graph.txt /tmp/loader-runtime-graph.txt
+            fail=1
+          else
+            echo "OK: no 0.17.3 / 0.5.3 residue in either graph"
+          fi
+          test "$fail" -eq 0
+          echo '::endgroup::'
+
+      # Release-artifact verification (role item: 发布物校验). Everything above reads build/resources/,
+      # which is only what Gradle *intended* to ship. This step reads the shipped jars themselves, because
+      # a stale build directory has already fooled us once: gradle.properties changed the license while an
+      # older jar was still in build/libs, so build/resources/ and the jar disagreed.
+      #   - both jars must carry the same version and the same license as gradle.properties
+      #   - the LICENSE embedded in the jar must be byte-identical to the repository LICENSE
+      #   - every mixin config named in the metadata must exist inside that jar, and every class it lists
+      #     must exist too (a renamed mixin class is a silent runtime failure on one loader only)
+      #   - the declared Fabric entrypoint must be a class that was actually compiled into the jar
+      - name: Verify shipped jar metadata
+        run: |
+          set -euo pipefail
+          fj=$(ls fabric/build/libs/localizedrain-fabric-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$')
+          nj=$(ls neoforge/build/libs/localizedrain-neoforge-*.jar | grep -Ev -- '-(sources|javadoc)\.jar$')
+          echo "fabric jar   = $fj"
+          echo "neoforge jar = $nj"
+          unzip -oq "$fj" -d /tmp/fjar
+          unzip -oq "$nj" -d /tmp/njar
+
+          prop_license=$(grep -E '^license=' gradle.properties | cut -d= -f2-)
+          flic=$(sed -n 's/.*"license": "\([^"]*\)".*/\1/p' /tmp/fjar/fabric.mod.json | head -1)
+          nlic=$(sed -n 's/^license *= *"\([^"]*\)".*/\1/p' /tmp/njar/META-INF/neoforge.mods.toml | head -1)
+          echo "license: gradle.properties=[$prop_license] fabric=[$flic] neoforge=[$nlic]"
+          test "$flic" = "$prop_license" || { echo "::error::fabric.mod.json license does not match gradle.properties"; exit 1; }
+          test "$nlic" = "$prop_license" || { echo "::error::neoforge.mods.toml license does not match gradle.properties"; exit 1; }
+
+          fver=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' /tmp/fjar/fabric.mod.json | head -1)
+          nver=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' /tmp/njar/META-INF/neoforge.mods.toml | head -1)
+          echo "metadata version: fabric=[$fver] neoforge=[$nver]"
+          test "$fver" = "$nver" || { echo "::error::the two jars ship different versions"; exit 1; }
+
+          # Embedding guard: build-logic's commonJava/commonResources injects the common source set into
+          # each loader module, so a loader jar is standalone. If that wiring ever breaks, the loader jar
+          # compiles fine in the composite build and only explodes at runtime (NoClassDefFoundError for
+          # com.spectrum255.localizedrain.api.*). IPlatformHelper.class exists solely in common, so its
+          # presence inside both loader jars is a direct proof of the injection.
+          for m in fabric:/tmp/fjar neoforge:/tmp/njar; do
+            mod="${m%%:*}"; dir="${m#*:}"
+            test -f "$dir/com/spectrum255/localizedrain/platform/services/IPlatformHelper.class" \
+              || { echo "::error::$mod jar does not embed common classes (no IPlatformHelper.class)"; exit 1; }
+            n=$(find "$dir/com/spectrum255/localizedrain" -name '*.class' | wc -l)
+            echo "OK: $mod jar embeds $n localizedrain classes incl. common platform/services"
+          done
+
+          # Jar entries carry a 1980 timestamp, so compare content rather than zip metadata.
+          for m in fabric:/tmp/fjar neoforge:/tmp/njar; do
+            mod="${m%%:*}"; dir="${m#*:}"
+            test -f "$dir/LICENSE_localizedrain" || { echo "::error::$mod jar embeds no LICENSE_localizedrain"; exit 1; }
+            a=$(sha256sum "$dir/LICENSE_localizedrain" | cut -d' ' -f1)
+            b=$(sha256sum LICENSE | cut -d' ' -f1)
+            test "$a" = "$b" || { echo "::error::$mod jar embeds a LICENSE that differs from the repo file ($a != $b)"; exit 1; }
+            echo "OK: $mod jar LICENSE matches repository file ($a)"
+          done
+
+          # Only the class strings inside the mixins/client/server arrays are checked. A naive
+          # "every quoted token" extraction reads "minVersion": "0.8" as a class named 0.8 and
+          # fails the job on a perfectly good jar (reproduced locally on this line).
+          mixin_classes() {
+            awk '
+              /"(mixins|client|server)"[ \t]*:[ \t]*\[/ { inlist=1 }
+              inlist {
+                line=$0
+                gsub(/"(mixins|client|server)"[ \t]*:[ \t]*\[/, "", line)
+                sub(/\].*/, "", line)
+                n=split(line, parts, /"/)
+                for (i=2; i<=n; i+=2) if (parts[i] ~ /^[A-Za-z0-9_.$]+$/) print parts[i]
+                if ($0 ~ /\]/) inlist=0
+              }' "$1"
+          }
+          check_mixins() {
+            mod="$1"; dir="$2"; list="$3"
+            for cfg in $list; do
+              test -f "$dir/$cfg" || { echo "::error::$mod metadata lists $cfg but the jar has no such resource"; exit 1; }
+              pkg=$(sed -n 's/.*"package": "\([^"]*\)".*/\1/p' "$dir/$cfg" | head -1 | tr '.' '/')
+              cls_list=$(mixin_classes "$dir/$cfg" | tr '\n' ' ')
+              for cls in $cls_list; do
+                test -f "$dir/$pkg/$cls.class" || { echo "::error::$mod $cfg lists $cls but $pkg/$cls.class is not in the jar"; exit 1; }
+              done
+              echo "OK: $mod mixin config $cfg resolves (classes: ${cls_list:-none})"
+            done
+          }
+          check_mixins fabric /tmp/fjar "$(sed -n '/"mixins": \[/,/\]/p' /tmp/fjar/fabric.mod.json | grep -o '[A-Za-z0-9_.]*\.json')"
+          check_mixins neoforge /tmp/njar "$(grep -oE 'config *= *"[^"]+"' /tmp/njar/META-INF/neoforge.mods.toml | sed 's/.*"\(.*\)"/\1/')"
+
+          ep=$(sed -n '/"entrypoints": {/,/}/p' /tmp/fjar/fabric.mod.json | grep -o 'com\.spectrum255[A-Za-z0-9_.]*' | head -1)
+          test -n "$ep" || { echo "::error::no entrypoint found in the shipped fabric.mod.json"; exit 1; }
+          test -f "/tmp/fjar/$(echo "$ep" | tr '.' '/').class" || { echo "::error::entrypoint $ep is not compiled into the fabric jar"; exit 1; }
+          echo "OK: fabric entrypoint $ep present in jar"
+
+          # G2-P3 item 1 (server-hygiene) guard, measured on the SHIPPED jars, not on source.
+          # The 26.3 dedicated-server classpath has no net/minecraft/client, com/mojang/blaze3d or
+          # com/mojang/renderpearl packages at all (offline enumeration: 18557 entries, 0 hits for each;
+          # the evidence log lives in the maintainer's internal ledger, which is not published with this
+          # repository), so every class the server may load must be free of those constant-pool entries.
+          # Class-file constant pools store internal names as plain UTF8 bytes, so a binary grep is an
+          # exact, javap-free check that also survives a JDK-less runner. Scope is deliberately narrow:
+          # the render/platform boundary this seat owns. Mixin classes and the client-only nested readers
+          # are legitimately client-referencing and are covered by the source-level gate STR-01② instead.
+          for m in fabric:/tmp/fjar neoforge:/tmp/njar; do
+            mod="${m%%:*}"; dir="${m#*:}"
+            hits=0
+            for c in "$dir"/com/spectrum255/localizedrain/platform/render/*.class \
+                     "$dir"/com/spectrum255/localizedrain/platform/services/IPlatformHelper.class; do
+              test -f "$c" || continue
+              if LC_ALL=C grep -a -e 'net/minecraft/client' -e 'com/mojang/blaze3d' -e 'com/mojang/renderpearl' "$c" >/dev/null; then
+                echo "::error::$mod jar ships $(basename "$c") carrying a client-namespace constant-pool reference"
+                hits=$((hits + 1))
+              fi
+            done
+            test "$hits" -eq 0 || { echo "::error::$mod jar is not server-hygienic at the platform/render boundary"; exit 1; }
+            # And the counterpart must still ship, otherwise the reader was silently dropped and
+            # getRenderBackend() would degrade to UNKNOWN on every client.
+            reader=$(find "$dir/com/spectrum255/localizedrain/platform" -name '*PlatformHelper$ClientRenderBackendReader.class' | head -1)
+            test -n "$reader" || { echo "::error::$mod jar has no ClientRenderBackendReader — the backend probe is unwired"; exit 1; }
+            echo "OK: $mod jar platform/render + IPlatformHelper have 0 client refs; reader present as $(basename "$reader")"
+          done
+
+      # D35 upper-bound guard for the Minecraft version range (G3-0). Measured offline on this line with the two real
+      # engines (fabric-loader 0.20.1 predicate parser + maven-artifact 3.8.5 VersionRange, 15-candidate table): the
+      # option-C pair -- gradle.properties `minecraft_version_range=[<mc>,<next>-alpha)` together with fabric.mod.json's
+      # `"minecraft": "~${minecraft_version}"` -- is the best achievable agreement: 14 of 15 candidates identical, with
+      # exactly one allowed residue, the `26.3-sp1` shape (NeoForge accepts / Fabric rejects; unruled, therefore it must
+      # not be promised in README). Every other shape loses rows and three of them fail SILENTLY instead of erroring:
+      #   * a bare "<mc>", or a Fabric operator ("~<mc>", ">=<mc> <<next>"), parses into an EMPTY Maven restriction, so
+      #     NeoForge would accept any Minecraft version at all;
+      #   * a Maven bracket string handed to Fabric becomes a single-value predicate: every candidate fails, no message,
+      #     the mod is simply never installable;
+      #   * "||" inside one predicate string is always false -- an "or" needs a JSON array on the Fabric side.
+      # Identical bounds ("[<mc>,<mc>]") are not legal Maven syntax: FML's adapter throws at discovery time.
+      # This step guards the SHAPE of both halves (it runs without test sources); the numeric 14/15 table needs the two
+      # engines on a classpath, so it lives in a java gate instead -- requested from the seat owning common/src/test.
+      # If this step goes red, fix the value -- do not relax the expected shape here.
+      - name: Verify Minecraft version range shape
+        run: |
+          set -euo pipefail
+          mc=$(grep -E '^minecraft_version=' gradle.properties | cut -d= -f2-)
+          range=$(grep -E '^minecraft_version_range=' gradle.properties | cut -d= -f2-)
+          next_minor=$(printf '%s' "$mc" | awk -F. '{print $1"."$2+1}')
+          want="[$mc,$next_minor-alpha)"
+          echo "minecraft_version=$mc  minecraft_version_range=$range  expected(D28 option C)=$want"
+          test "$range" = "$want" || {
+            echo "::error::minecraft_version_range must be the D28 option-C shape $want (got: $range). A bare $mc or a Fabric operator silently accepts every Minecraft version; identical bounds make FML throw at discovery time."
+            exit 1
+          }
+          case "$range" in
+            *" "*) echo "::error::minecraft_version_range must not contain spaces: $range"; exit 1;;
+            *"||"*) echo "::error::minecraft_version_range must not use the Fabric 'or' operator (always false there): $range"; exit 1;;
+            *"$mc,$mc"*) echo "::error::minecraft_version_range must not have identical boundaries (illegal Maven range): $range"; exit 1;;
+          esac
+          fdep=$(sed -n 's/.*"minecraft": *"\([^"]*\)".*/\1/p' fabric/src/main/resources/fabric.mod.json | head -1)
+          echo "fabric.mod.json minecraft dependency = $fdep"
+          test "$fdep" = "~\${minecraft_version}" || {
+            echo "::error::fabric.mod.json must keep ~\${minecraft_version} as the Fabric half of the D35 pair (D28 option C only touched the NeoForge-side range)"
+            exit 1
+          }
+          echo "OK: both halves of the D28 option-C pair are in their D35 upper-bound shape"
+
+      # Template residue on the SHIPPED jars (G3-0). Every finding is a hard failure -- nothing is commented out and
+      # nothing is downgraded to a warning. Each item below is currently ABSENT, which is exactly why it needs a guard:
+      # all of it was live starter-template junk that a version bump or a template rewrite can bring back, and the D37
+      # backend clause was live until this wave. Scope is the metadata ENTRY inside the jar, so a developer comment
+      # elsewhere in the file cannot trip it. The `seen` counter at the end keeps the whole step from passing vacuously
+      # if the jars ever move somewhere else -- zero inspected jars is a red, not a green.
+      - name: Assert no template residue in shipped jars
+        run: |
+          set -euo pipefail
+          seen=0
+          for j in fabric/build/libs/localizedrain-fabric-*.jar neoforge/build/libs/localizedrain-neoforge-*.jar; do
+            test -f "$j" || continue
+            case "$j" in *-sources.jar|*-javadoc.jar) continue;; esac
+            case "$j" in fabric/*) meta=fabric.mod.json;; *) meta=META-INF/neoforge.mods.toml;; esac
+            unzip -p "$j" "$meta" > /tmp/residue.out
+            if grep -qi 'another-mod' /tmp/residue.out; then
+              echo "::error::$j still suggests the template placeholder mod"
+              exit 1
+            fi
+            if grep -q '\${' /tmp/residue.out; then
+              echo "::error::$j has unexpanded \${} residue"
+              grep -n '\${' /tmp/residue.out
+              exit 1
+            fi
+            for icon in $(grep -oE '"icon"[^,}]*|logoFile *= *"[^"]*"' /tmp/residue.out | grep -oE '[A-Za-z0-9_./-]+\.png' || true); do
+              unzip -l "$j" | grep -q "$icon" || { echo "::error::$j references $icon which is not packaged in the jar"; exit 1; }
+            done
+            case "$meta" in
+              fabric.mod.json) desc=$(sed -n 's/.*"description": *"\([^"]*\)".*/\1/p' /tmp/residue.out | head -1);;
+              *) desc=$(sed -n "s/^description[[:space:]]*=.*'''\(.*\)'''.*/\1/p" /tmp/residue.out | head -1);;
+            esac
+            test -n "$desc" || { echo "::error::$j has no extractable description field"; exit 1; }
+            echo "$j description = $desc"
+            if printf '%s' "$desc" | grep -qiE 'vulkan|opengl|embeddium|oculus|sodium|iris'; then
+              echo "::error::$j advertises an unverified backend or compat target in the shipped description (D37: measure first, promise after)"
+              exit 1
+            fi
+            echo "OK: $j metadata has no template residue (no suggests placeholder, no \${} tail, icon paths packaged, no unverified backend claim)"
+            seen=$((seen + 1))
+          done
+          test "$seen" -eq 2 || {
+            echo "::error::template-residue assertion inspected $seen loader jars, expected exactly 2 (fabric + neoforge main artifact) -- the jar layout moved and this step no longer covers anything"
+            exit 1
+          }
+          echo "OK: $seen shipped loader jars checked for template residue"
+
+      - name: Upload Fabric artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: localizedrain-fabric
+          path: fabric/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Upload NeoForge artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: localizedrain-neoforge
+          path: neoforge/build/libs/*.jar
+          if-no-files-found: error
+
+      - name: Upload common artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: localizedrain-common
+          path: common/build/libs/*.jar
+          if-no-files-found: error
+
+      # Deliberately no publish/deploy step. This line does not publish yet: creating the repository,
+      # pushing, tagging and releasing are all maintainer actions, and CI only proves the artifacts are
+      # reproducible. The three upload steps above keep `if-no-files-found: error` on purpose — unlike the
+      # test report, a missing jar is a real failure. How the YYMMDDNN build number is allocated (tag
+      # history vs a state file vs a value committed to gradle.properties) is still the maintainer's call;
+      # whatever is chosen, `version=` in gradle.properties is already the single point that feeds both
+      # loader metadata files and all three jar names, and the two checks added in this wave (file-name
+      # tail == gradle.properties, version equal inside both jars) are what a release is verified against.

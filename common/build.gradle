@@ -1,0 +1,70 @@
+plugins {
+    id 'multiloader-common'
+    id 'net.neoforged.moddev'
+}
+
+neoForge {
+    neoFormVersion = neo_form_version
+    // Automatically enable AccessTransformers if the file exists
+    def at = file('src/main/resources/META-INF/accesstransformer.cfg')
+    if (at.exists()) {
+        accessTransformers.from(at.absolutePath)
+    }
+}
+
+// Configuration-time locals: the pinned versions are resolved to plain strings NOW and never read
+// lazily from a task closure (the build-logic rule that configuration-cache already punished once).
+// A missing gradle.properties key fails here with MissingPropertyException, not with a silent "null".
+def mixinCoordinate = "net.fabricmc:sponge-mixin:${mixin_version}"
+def mixinExtrasCoordinate = "io.github.llamalad7:mixinextras-common:${mixinextras_version}"
+
+dependencies {
+    // Fabric and NeoForge both bundle Fabric Mixin, so it is safe to use it in common.
+    // The version is NOT free-floating: it must equal what the two loaders ship at runtime, and it is
+    // pinned in gradle.properties (mixin_version / mixinextras_version) with the evidence for those
+    // numbers. To refresh, read the loader property files and re-check the resolved graphs:
+    // https://github.com/neoforged/NeoForge/blob/26.3.x/gradle.properties#L37
+    // https://github.com/FabricMC/fabric-loader/blob/master/gradle.properties#L12
+    //   ./gradlew :fabric:dependencies --configuration runtimeClasspath
+    //   ./gradlew :neoforge:dependencies --configuration runtimeClasspath
+    // .github/workflows/build.yml has a "Mixin pin matches the loader runtime" step that fails the job
+    // when these two pins drift from the resolved loader graphs, so a stale pin is caught in CI.
+    compileOnly(mixinCoordinate)
+    // Fabric and NeoForge both bundle MixinExtras, so it is safe to use it in common
+    compileOnly(annotationProcessor(mixinExtrasCoordinate))
+}
+
+configurations {
+    commonJava {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+    commonResources {
+        canBeResolved = false
+        canBeConsumed = true
+    }
+}
+
+artifacts {
+    commonJava sourceSets.main.java.sourceDirectories.singleFile
+    commonResources sourceSets.main.resources.sourceDirectories.singleFile
+}
+
+// Implement mcgradleconventions loader attribute
+def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+['apiElements', 'runtimeElements', 'sourcesElements', 'javadocElements'].each { variant ->
+    configurations.named(variant) {
+        attributes {
+            attribute(loaderAttribute, 'common')
+        }
+    }
+}
+sourceSets.configureEach {
+    [it.compileClasspathConfigurationName, it.runtimeClasspathConfigurationName].each { variant->
+        configurations.named(variant) {
+            attributes {
+                attribute(loaderAttribute, 'common')
+            }
+        }
+    }
+}

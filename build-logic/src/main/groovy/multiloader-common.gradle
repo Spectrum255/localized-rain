@@ -1,0 +1,248 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+}
+
+base {
+    archivesName = "${mod_id}-${project.name}-${minecraft_version}"
+}
+
+// Version single point (rule D4; commit-time allocation). gradle.properties `version=` is the only
+// source of the number and it flows verbatim into both jar names and both mod metadata files, so a malformed value
+// can only be caught here, at configuration time -- long before anything reaches build/libs. Accepted shapes: the
+// transition placeholder `0.0.0-dev` (until G3-2 lands) or YYMMDDNN, i.e. 6 date digits plus a 2-digit daily
+// sequence that restarts at 01 on a new day. Anything else fails the configuration of the module that read it.
+def versionStamp = project.version.toString()
+if (versionStamp != '0.0.0-dev' && !(versionStamp ==~ /\d{8}/)) {
+    throw new org.gradle.api.InvalidUserDataException(
+        "gradle.properties version must be '0.0.0-dev' or YYMMDDNN (8 digits); got '${versionStamp}' in module '${project.name}'.")
+}
+
+java {
+    // java_toolchain_version is the JDK we compile with, java_version is the bytecode target.
+    // They differ when the machine has no JDK matching Minecraft's required runtime version.
+    toolchain.languageVersion = JavaLanguageVersion.of(project.findProperty('java_toolchain_version') ?: java_version)
+    withSourcesJar()
+    withJavadocJar()
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = java_version as int
+    // Pin the SOURCE DECODING charset, independently of the bytecode target above. Without this, javac
+    // uses the JVM default charset, which on this machine (zh-CN Windows, JDK 26) happens to be UTF-8
+    // since JEP 400 but is a different story on a machine started with -Dfile.encoding or another locale.
+    // ("unmappable character for encoding GBK", 17 errors), so a wrong charset is loud here rather than
+    // silently corrupt. The pin still stands: it removes the class of byte sequences that ARE valid GBK,
+    // and it makes the build independent of the machine locale. Javadoc gets the same pin below.
+    options.encoding = 'UTF-8'
+}
+
+tasks.withType(Jar).configureEach {
+    // Ship the license inside every artifact. Renamed with mod_id, not mod_name: mod_name is
+    // "Localized Rain" and produced a jar entry named "LICENSE_Localized Rain" (embedded space).
+    //
+    // The suffix MUST be captured as a local, not read as a dynamic property inside the closure.
+    // With --configuration-cache the copy-spec closure is replayed against a stub script owner, so a
+    // bare `mod_id` there dies at execution time:
+    //   > Task :common:javadocJar FAILED
+    //   > mod_id
+    //   Caused by: groovy.lang.MissingPropertyException: mod_id
+    //     at org.gradle.internal.serialize.codecs.core.ClosureCodec$BrokenScript.getProperty(GroovyCodecs.kt:141)
+    // Found by the CI-mirroring clean build below (an UP-TO-DATE javadocJar hides it completely):
+    //   ./gradlew :common:javadocJar --configuration-cache -Pjava_toolchain_version=25  -> FAILED
+    //   ./gradlew :common:javadocJar                    -Pjava_toolchain_version=25  -> BUILD SUCCESSFUL
+    // so the defect is configuration-cache-only, not a JDK 25 issue.
+    def licenseSuffix = "_${mod_id}"
+    from(rootProject.file('LICENSE')) {
+        rename { it + licenseSuffix }
+    }
+}
+
+// Same charset pin for the Javadoc tool, which reads the same sources to build the -javadoc jars.
+tasks.withType(Javadoc).configureEach {
+    options.encoding = 'UTF-8'
+
+    // 移植期的 javadoc 严格度口径（构建席裁定，2026-12-21）：
+    // withJavadocJar() 把 javadoc 挂在 assemble→build 上，而已经搬进 common 的领域文件里存在
+    // 指向「尚未移植的类」的 {@link}（api/StormAnchor.java:14 -> StormSpawnSpec.Builder、
+    // api/WeatherTypes.java:25 -> WeatherApi#setWeather、network/WeatherFieldPayload.java:19 ->
+    // LocalizedrainNetwork#canSend、storm/StormSyncData.java:8 与 storm/StormSyncSink.java:9 ->
+    // StormManager），以及 data/<ns>/... 这种被 javadoc 当未知标签的裸尖括号
+    // （api/StormProfile.java:18）。doclint 默认把这些判为 error，于是 :common:javadoc /
+    // :fabric:javadoc / :neoforge:javadoc 三连 FAILED，整条 build 退出码 1——两侧可交付 jar 一起没了。
+    // javadoc 产物在本线只服务 IDE 阅读、不发布到任何仓库，所以默认放宽 doclint；
+    // 但欠的注释账要能要回来：发布前用 -PstrictJavadoc 复跑即可恢复严格检查。
+    // 这里只做配置期判断（hasProperty 在配置期求值），闭包内不读动态脚本属性，configuration-cache 安全。
+    if (!project.hasProperty('strictJavadoc')) {
+        options.addBooleanOption('Xdoclint:none', true)
+    }
+}
+
+jar {
+
+    manifest {
+        attributes([
+                'Specification-Title'   : mod_name,
+                'Specification-Vendor'  : mod_author,
+                'Specification-Version' : project.jar.archiveVersion,
+                'Implementation-Title'  : project.name,
+                'Implementation-Version': project.jar.archiveVersion,
+                'Implementation-Vendor' : mod_author,
+                'Built-On-Minecraft'    : minecraft_version
+        ])
+    }
+}
+
+processResources {
+    var expandProps = [
+            'version'                      : version,
+            'group'                        : project.group, //Else we target the task's group.
+            'minecraft_version'            : minecraft_version,
+            'minecraft_version_range'      : minecraft_version_range,
+            'fabric_version'               : fabric_version,
+            'fabric_loader_version'        : fabric_loader_version,
+            'mod_name'                     : mod_name,
+            'mod_author'                   : mod_author,
+            'mod_id'                       : mod_id,
+            'license'                      : license,
+            'description'                  : project.description,
+            'neoforge_version'             : neoforge_version,
+            'neoforge_loader_version_range': neoforge_loader_version_range,
+            'credits'                      : credits,
+            'java_version'                 : java_version,
+            // gradle.properties keys must be listed here or ${...} in pack.mcmeta stays unexpanded.
+            'pack_format_min'              : pack_format_min,
+            'pack_format_max'              : pack_format_max
+    ]
+
+    var jsonExpandProps = expandProps.collectEntries {
+        key, value -> [(key): value instanceof String ? value.replace('\n', '\\\\n') : value]
+    }
+
+    filesMatching(['META-INF/mods.toml', 'META-INF/neoforge.mods.toml']) {
+        expand expandProps
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Mixin config landing rules (G2-P6 ①, 2026-12-21) — the template residue mixin
+    // common/src/main/java/com/spectrum255/localizedrain/mixin/MixinMinecraft.java was deleted together
+    // with its "client" entry in common/src/main/resources/localizedrain.mixins.json. That file is wired
+    // here (and read by MIX-01 in LoaderBoundaryGatesTest), so the placement contract lives with the wiring:
+    //   * localizedrain.mixins.json (this module, "client": []) is loaded on BOTH loaders, including the
+    //     dedicated server, because fabric.mod.json and META-INF/neoforge.mods.toml register
+    //     "${mod_id}.mixins.json" unconditionally. => NEVER put a net.minecraft.client.* target in it;
+    //     that is exactly the double violation (template residue + client symbol in common) STR-01 ② and
+    //     the S-9-d ruling exist to catch. Keep "client" empty until a client-only injection point is
+    //     genuinely loader-neutral.
+    //   * Client-only, loader-shaped work (title screen, HUD/overlay, Minecraft instance hooks) belongs to
+    //     fabric/src/main/java/com/spectrum255/localizedrain/mixin/ + localizedrain.fabric.mixins.json and
+    //     the neoforge counterpart — the two MixinTitleScreen classes there are still template noise and
+    //     are tracked as ledger L-16 / F-02-F-03, to be replaced by the client render slice, not reused.
+    //   * A real cross-loader injection (same target class, same patch on both sides) goes into the
+    //     "mixins" bucket of the common config, and the empty "mixins"/"server" buckets are deliberate
+    //     current state (three-ruler ruling required before filling them; no server injection point yet).
+    //   * Every class under a mixin package must be declared in that module's config and vice versa:
+    //     an orphan class is silently ignored, a ghost declaration crashes at launch (MIX-01).
+    // ---------------------------------------------------------------------------------------------
+    filesMatching(['pack.mcmeta', 'fabric.mod.json', '*.mixins.json']) {
+        expand jsonExpandProps
+    }
+
+    inputs.properties(expandProps)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Test infrastructure (stage G1-T). This plugin is applied by all three modules (common directly,
+// fabric and neoforge through multiloader-loader), so everything below is defined once.
+//
+// Toolchain split, unchanged by this block: the Test task runs on the SAME toolchain as compilation,
+// i.e. java_toolchain_version (26 on this machine, 25 on CI via -P), while the classes under test are
+// built with options.release = java_version (25). So tests execute on JDK 26 (or 25) against Java-25
+// bytecode; the smoke test asserts the 69/major-25 class file so the split stays visible if it drifts.
+// Measured on this line: :common:test green on both (tests="5" failures="0" errors="0", exit 0).
+// ---------------------------------------------------------------------------------------------
+
+// Why an explicit repository is required: an init-script dump of project.repositories showed
+//   :common    -> Mojang Meta, MC Libraries, NeoForged Releases   (no Maven Central)
+//   :neoforge  -> Mojang Meta, MC Libraries, NeoForged Releases   (no Maven Central)
+//   :fabric    -> ... Fabric, Mojang, MavenRepo                   (loom adds Central)
+// JUnit is published only to Central, so common/neoforge cannot resolve it today. The repository is
+// fenced with a `content` filter to the test framework coordinates, so main dependency resolution
+// keeps exactly the repositories it had before. Measured: :common:dependencies --configuration
+// compileClasspath dumped with and without this block (an init script removing the named repository)
+// is byte-identical (89 lines each, diff empty), and the graph contains 0 org.junit entries.
+repositories {
+    maven {
+        name = 'MavenCentralTestOnly'
+        url = uri('https://repo.maven.apache.org/maven2/')
+        content {
+            includeGroup('org.junit')           // junit-bom
+            includeGroup('org.junit.jupiter')
+            includeGroup('org.junit.platform')
+            includeGroup('org.opentest4j')
+            includeGroup('org.apiguardian')
+        }
+    }
+}
+
+dependencies {
+    // One source of truth for the framework version: the BOM. Individual artifacts below are declared
+    // WITHOUT a version so nothing can drift, and no version here is re-pinned against the strictly()
+    // constraints that the Minecraft dependency graph carries (gson/commons-compress/brigadier/dfu/lwjgl).
+    testImplementation platform("org.junit:junit-bom:${junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    // Gradle's JUnit Platform integration needs the launcher at execution time; junit-jupiter-aggregator
+    // does not bring it, and without it the Test task fails with "Could not find JUnit Platform Launcher".
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+sourceSets {
+    test {
+        // The java plugin already puts main.output and main.runtimeClasspath on the test classpaths, but
+        // NOT main.compileClasspath. Minecraft/NeoForm and the compileOnly-ish loader-free libraries live
+        // there, so tests cannot even reference a common class that mentions a vanilla type without this.
+        // Same approach the 1.21.1 line uses (versions/1.21.1-neoforge/build.gradle:117-118).
+        // Measured effect (sourceSets.test.compileClasspath file counts, -I init-script dump):
+        //   :common    configuration 6  -> classpath 73  (vanilla-26.3-1.jar + mixin arrive only here;
+        //                                                  no fabric-loader, no FML -> loader-free)
+        //   :fabric    configuration 121 -> classpath 124 (loom already wires testImplementation)
+        //   :neoforge  configuration 6  -> classpath 93   (minecraft-patched + neoforge-universal; FML
+        //                                                  12.0.17 is on the RUNTIME classpath only, so a
+        //                                                  neoforge test referencing net.neoforged.fml.*
+        //                                                  needs its own testImplementation)
+        compileClasspath += sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.compileClasspath
+    }
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+    // failOnNoDiscoveredTests stays at the Gradle 9 default (true) on purpose: a module with no test
+    // sources is reported NO-SOURCE and never executes, so the strict check cannot fire vacuously,
+    // while a module that HAS test classes but silently discovers none (missing engine, wrong package,
+    // filtered tag) fails the build instead of pretending the L3 assertion layer ran. Measured on this
+    // line: fabric and neoforge are NO-SOURCE, common runs -> ./gradlew build green with strict on.
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat 'full'
+        showCauses = true
+    }
+    // Test sources are not shipped (`.gitignore` has `**/src/test/`), so CI cannot assert on XML here:
+    // the workflow builds with `-x test`, downgrades the test-report upload to a warning, and instead
+    // asserts the shipped bytecode target and the dual-loader jar layout. Keep the default binary + XML
+    // layout for local `gradlew test` runs, and do not scope this to a single module.
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            artifactId base.archivesName.get()
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url System.getenv('local_maven_url')
+        }
+    }
+}

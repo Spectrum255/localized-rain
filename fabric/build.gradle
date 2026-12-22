@@ -1,0 +1,65 @@
+plugins {
+    id 'multiloader-loader'
+    id 'net.fabricmc.fabric-loom'
+}
+dependencies {
+    minecraft("com.mojang:minecraft:${minecraft_version}")
+    implementation("net.fabricmc:fabric-loader:${fabric_loader_version}")
+    implementation("net.fabricmc.fabric-api:fabric-api:${fabric_version}")
+}
+
+loom {
+    def aw = project(':common').file("src/main/resources/${mod_id}.accesswidener")
+    if (aw.exists()) {
+        accessWidenerPath.set(aw)
+    }
+    runs {
+        client {
+            client()
+            setConfigName('Fabric Client')
+            ideConfigGenerated(true)
+            runDir('runs/client')
+        }
+        server {
+            server()
+            setConfigName('Fabric Server')
+            ideConfigGenerated(true)
+            runDir('runs/server')
+        }
+        // G2-P2 item 2: dedicated smoke fixture, isolated from the development存档 in runs/client.
+        // Registered as task runSmoke (loom capitalises the container name, same as runClient above)
+        // and it is NOT wired into `build` — verified with `./gradlew build --dry-run`, which lists no
+        // smoke task. Nothing is launched at configuration time; the game only starts when runSmoke is
+        // named explicitly. loom's AbstractRunTask.setWorkingDir() mkdirs runs/smoke on that first run
+        // (checked in fabric-loom-1.18.1 bytecode), so no configuration-time directory creation here.
+        smoke {
+            client()
+            setConfigName('Fabric Smoke Client')
+            ideConfigGenerated(true)
+            runDir('runs/smoke')
+            // Marker for the smoke harness: loom renders getSystemProperties() as -D<key>=<value>,
+            // so the game sees -Dlocalizedrain.smoke=true. No consumer in the mod yet — turning it into
+            // "boot, assert, auto-quit" is a business-source task (docs/port-g2-p2-toolchain.md §2.4).
+            property('localizedrain.smoke', 'true')
+        }
+    }
+}
+
+// Implement mcgradleconventions loader attribute
+def loaderAttribute = Attribute.of('io.github.mcgradleconventions.loader', String)
+['apiElements', 'runtimeElements', 'sourcesElements', 'javadocElements', 'includeInternal', 'modCompileClasspath'].each { variant ->
+    configurations.named(variant) {
+        attributes {
+            attribute(loaderAttribute, 'fabric')
+        }
+    }
+}
+sourceSets.configureEach {
+    [it.compileClasspathConfigurationName, it.runtimeClasspathConfigurationName].each { variant->
+        configurations.named(variant) {
+            attributes {
+                attribute(loaderAttribute, 'fabric')
+            }
+        }
+    }
+}

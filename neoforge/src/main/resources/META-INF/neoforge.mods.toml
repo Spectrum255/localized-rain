@@ -1,0 +1,52 @@
+# Mod metadata for NeoForge 26.3. Key names below are the ones the loader actually reads:
+# FML 12.0.17 net.neoforged.fml.loading.moddiscovery.ModFileInfo -> modLoader, loaderVersion,
+# license, issueTrackerURL; ...ModInfo -> modId, namespace, version, displayName, description,
+# logoFile, logoBlur, modUrl, updateJSONURL, features, dependencies, modproperties.
+# The legacy Forge-era keys displayURL / iconFile / bannerFile are NOT read by FML and were dropped.
+# A mod icon is intentionally not declared: no icon asset exists in this line yet (see G0 report).
+# credits is intentionally not declared either: gradle.properties keeps the key empty (the expandProps map
+# in multiloader-common.gradle requires it), and writing `credits = ""` would only add an empty field
+# for FML to parse. Fill the property and re-add the line when there is a real credit to show.
+
+modLoader = "javafml"
+loaderVersion = "${neoforge_loader_version_range}"
+license = "${license}"
+issueTrackerURL = "https://github.com/Spectrum255/localized-rain/issues"
+
+[[mods]]
+modId = "${mod_id}"
+version = "${version}"
+displayName = "${mod_name}"
+modUrl = "https://github.com/Spectrum255/localized-rain"
+authors = "${mod_author}"
+description = '''${description}'''
+
+[[mixins]]
+config = "${mod_id}.mixins.json"
+[[mixins]]
+config = "${mod_id}.neoforge.mixins.json"
+
+[[dependencies.${mod_id}]]
+modId = "neoforge"
+type = "required"
+versionRange = "[${neoforge_version},)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
+modId = "minecraft"
+type = "required"
+versionRange = "${minecraft_version_range}"
+ordering = "NONE"
+side = "BOTH"
+
+# No [features.*] block is declared on purpose. "openGLVersion" existed as a ForgeFeature only in
+# FancyModLoader 4.x (net.neoforged.fml.ModLoader registers it there); FML 12.0.17, which ships with
+# NeoForge 26.3.0.118/119, registers no openGLVersion feature at all. An unregistered feature resolves
+# to ForgeFeature's MissingFeatureTest, whose test() returns false, so declaring it would block the mod
+# from loading on 26.3. Renderer capability gating (OpenGL vs the new native Vulkan backend) has to be
+# done at runtime in code, not in this file.
+#
+# WARNING: this file goes through Groovy template expansion (build-logic multiloader-common.gradle),
+# which treats a dollar sign followed by an identifier as a property reference and fails the build on
+# an unknown key. Never write a literal dollar sign in this file or in any expanded resource.

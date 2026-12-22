@@ -1,0 +1,51 @@
+# eclipse
+bin
+*.launch
+.settings
+.metadata
+.classpath
+.project
+
+# idea
+out
+*.ipr
+*.iws
+*.iml
+.idea/*
+!.idea/scopes
+
+# gradle
+build
+.gradle
+
+# other
+eclipse
+run
+runs
+
+# editors / OS
+.vscode/
+.DS_Store
+
+# local-only scratch: verification logs and local publish repo, never shipped.
+# Release artifacts stay in */build/libs (already covered by the `build` rule above).
+/output/
+repo/
+# PM19（2026-12-22）：门禁跑测试时 JVM 以 cwd=<模块> 写 logs/，实测 common/logs/ 8 枚（latest.log 388 027 B）
+# 曾混入入库面，使「117 枚」里含 8 枚非构建内容。裸规则 logs/ 与上面 build 同样覆盖三端。
+logs/
+
+# ─── 维护者裁决 D25（2026-12-21）：仓库只承载「构建所需」内容 ───────────────
+# 入库集 = 三端 src/main + build-logic + 四份 gradle 构建文件 + gradlew / gradlew.bat
+#        + README.md + LICENSE + .gitattributes + .gitignore + .github/
+# 不入库：设计与轮次文档、AI 工作记录与证据日志、门禁测试源集、本线协作规则文件。
+# 依据：「仓库只提交构建所需源码和 readme 等仓库必需文件，ai 对话记录、设计文档等不要推送」；
+#      「文档与测试全不入库，源码中如果涉及引用文档的内容绝对是源码的问题」。
+# 后果已登记：门禁改前态在 git 里不可复核（src/test 不在仓库），C-85 人工快照因此仍是主力纪律；
+#            4 处「门禁读仓内文档」的判据按 D26 判为源码缺陷，待切片拆除（见本线 `AGENTS.md` §7 与台账 `docs/qoder-agent-team.md` §6.17）。
+# D27（2026-12-21）：docs 与门禁测试源改由「同一工作树的第二个 git 目录」承载，目录名 .git-workset/，
+# 它是仓内工作区文件，必须被主仓忽略；归档侧的命令与判据见 docs/qoder-agent-team.md §6.18。
+/.git-workset/
+/docs/
+/AGENTS.md
+**/src/test/
