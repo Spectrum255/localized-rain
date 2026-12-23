@@ -45,15 +45,16 @@ Mixin 在两个加载器下都可用（NeoForge 自带 Fabric Mixin）：`locali
 `neoforge/src/main/resources/META-INF/neoforge.mods.toml` ＋ `${}` 占位符展开）、
 `docs/3.0-project-takeover-analysis.md` 两条线都不存在。
 
-## 现役判据基线（第廿八轮订正 · 覆盖下文各轮增量里的旧读数）
+## 现役判据基线（第廿八轮订正 · 第卅一轮复现同值并换到第四次绿对 · 覆盖下文各轮增量里的旧读数）
 
 - **门禁阈值唯一来源**：`docs/port-g2-unit-gates.md` §7.3 的行首机器可读行，按**名字**定位：
-  `grep -m1 '^GATE_TARGET ' docs/port-g2-unit-gates.md`。第廿八轮现读值是
-  **`tests_min=256 suites_min=40 skipped_max=1 failures_max=0 errors_max=0`**。
+  `grep -m1 '^GATE_TARGET ' docs/port-g2-unit-gates.md`。**第廿九轮复现同值**（第廿八轮首读，第廿九轮第四次权威绿对
+  同波复现，数值未上调；本席第卅一轮 2026-12-23 08:5x 现读仍逐字一致）＝
+  **`tests_min=256 suites_min=40 skipped_max=1 failures_max=0 errors_max=0`**；该轮实跑读数是
+  **41 套件／263 用例／1 skipped／0 failures／0 errors**，落在上述**下界**之上（阈值形态是下界断言，不是等值断言）。
   下文各轮增量里的 `226/36`、`228/36` 一律是**该轮的历史读数**，只作叙述，不再是现役阈值；
   旧文本附带的行号锚（`:634`／`:668`／`:686`）作废——台账自身扩写会让行号漂移（D47）。
-- **权威绿对状态**：**第三次＝最后一次权威全量绿对已成立**（`src_fp=18d5e744bd59`／133 枚，
-  按 D33 与 `docs_fp` 成对记录）。此后凡写 `**/src/**`、三枚 `build.gradle`、`build-logic` 的源或
+- **权威绿对状态**：**第四次＝最后一次权威全量绿对已成立**（`src_fp=ca3f124a0051`，取数时刻 2026-12-22 22:46:13 由主管独立复算确认，按 D33 与 `docs_fp` 成对记录）；第三次那代（`src_fp=18d5e744bd59`／133 枚）自第廿九轮起**降为历史**，本行此前写的「第三次＝最后一次」是第廿七轮的表述，作废。此后凡写 `**/src/**`、三枚 `build.gradle`、`build-logic` 的源或
   `gradle.properties` 都会换代 `src_fp`（D48），所以**账面禁止再写文件枚数常量**，只给复算口径：
   `python build/g2t9_fp.py <后缀>`（该件在 `build/**`，属未入库面，见上一节）。
   同理，任何人引用一个 `src_fp` 值时必须同时写明它的读取时刻，否则它下一秒就成了新的"对外错述"。
@@ -67,11 +68,11 @@ Mixin 在两个加载器下都可用（NeoForge 自带 Fabric Mixin）：`locali
 - **三条版本标尺**（网络协议 `"1"`、天气存档 `1`、风暴存档 `1`）与构建号完全解耦，不因出 jar 而升任何一条；
   定位一律 `类#字段`，不写行号（D47／D55）。
 
-### 时效声明：下文各轮增量里的行号与计数不作锚（第廿八轮）
+### 时效声明：下文各轮增量里的行号与计数不作锚（第廿八轮立，第卅一轮补第 3 条）
 
 本 README 的「G1 断裂点取证」「G2 子系统迁移」「第十一轮～第二十七轮增量」「移植待办及其校订」是**逐轮工作记录**，
 里面的 `文件:行号`、`N 个 java / M 行`、`jar 停在 HH:MM` 都是**当时那次实测的快照**，随注释改写与文件增删必然漂移。
-因此对外读数只认两条规则：
+因此对外读数只认三条规则（第 3 条依 D115 于第卅一轮补入，此前写的是「两条」）：
 
 1. **位置**：一律按 D47 用「仓库相对路径 ＋ `类#方法`／`类#字段`」定位；文中残留的 `:NNN` 只作历史出处，
    **按它跳读会落到错误代码上**。要现读位置请用 `grep -n`，例如
@@ -81,6 +82,11 @@ Mixin 在两个加载器下都可用（NeoForge 自带 Fabric Mixin）：`locali
    的「真 import 1 处／`MixinMinecraft` 在场／common 主 jar 仅 1 枚 class」；③ 未闭合项 ⑦ 的「缺 `.optional()`」；
    ④ 第十二轮校订的「`network/` 1 544 行」；⑤ 产物陈旧警告与第十四轮「规模现状」的 jar 时刻与源码规模；
    ⑥ 移植待办的「本线 git 仓库 0 commit／无 remote」。**其余各轮读数按同一规则处理，不再逐处改写。**
+
+3. **可交付状态**：本线依 D74 把**工作态**持续推到 `origin/26.3-multiloader`，所以远端分支的头指针**不等于**一个可交付版本——
+   **该分支含在制、未过门禁内容，可交付状态以打权威绿对的提交为准**（D115）。判断某个提交是否可用，看它是否落进
+   「现役判据基线」小节登记的那一代权威绿对 `src_fp` 覆盖的树，而不是看它在不在远端；克隆该分支自行构建只能验证「双加载器都能构建、
+   产物元数据正确」，`-x test` 是必需的（测试源不入库，见「入库面边界」），也不代表门禁断言集通过。
 
 ## 版本矩阵（2026-12-20 核实）
 
@@ -127,6 +133,67 @@ CI 用 JDK 25，两个属性设为相同值即可。
 
 产物在 `common/build/libs`、`fabric/build/libs`、`neoforge/build/libs`，
 命名形如 `localizedrain-<loader>-26.3-<version>.jar`。
+
+## 兼容承诺边界与老世界处置（第卅一轮）
+
+> 本小节是**对外承诺面**，只写有裁决出处或有实测／读证支撑的内容；未实测的组合一律进「不保证」，
+> 禁止用一侧可用推断另一侧（D19／D20／D63 的矩阵按加载器分开给结论）。
+
+### 承诺面只有一组，且它的当前状态是「待实机」
+
+- **唯一进承诺矩阵的组合：双端（NeoForge 与 Fabric）× Sodium ＋ Iris**，且它是**发布门禁项**（D19 升级为门禁，
+  D63 定范围）。截至本波（第卅一轮，2026-12-23）**这组矩阵尚未跑过**：`DP-01`～`DP-04` ＋ `SAVE-01` 共五扇实机窗
+  在第廿九轮被明令不开、至今 0 扇跑过（这些编号的判据文本在 `docs/port-g1-live-test-checklist.md`，属**未入库面**，
+  公开克隆里看不到，按「入库面边界」小节理解）⇒ 现役口径是「**已列为优先保证目标，可用性结论待实机逐组留证**」，
+  **不得**在任何地方读成「Sodium ＋ Iris 已验证可用」。
+- NeoForge 侧 26.3 有 Sodium ＋ Iris 由维护者告知（D63），属**告知级**证据，不是本组实测。
+- Fabric 侧 26.3 的 Sodium／Iris 版本可得性**未定支**：第廿轮撤销过一次「已把两者接进 run 依赖」的采纳
+  （那两个配置名在 loom 1.18.1／ModDevGradle 2.0.147 里命中 0），故**当前两侧 run 配置里没有**这组依赖
+  （现算：`grep -rn -i 'sodium\|iris\|localRuntime\|modRuntime' fabric/build.gradle neoforge/build.gradle` → 0 命中，本席第卅一轮 08:5x 现读）。
+  某组在 26.3 确实拿不到对应版本时标「不可测」进已知限制、不阻塞发布，但必须点名上报，不许静默跳过。
+
+### 不保证清单（列名＝已进风险台账，既不等于测过，也不等于盘上已有探测代码）
+
+| 对象 | 本线态度 | 依据 |
+| --- | --- | --- |
+| Embeddium、Oculus | **不做强制要求**，不进矩阵：保留探测／降级分支是 D20 定的**处置姿态**，不为它们写专门分支或默认开关。现状限定语（D122）：渲染子系统尚未移植，盘上**没有**这两者的探测代码（现算：`grep -rn Embeddium common/src fabric/src neoforge/src` 与同形 Oculus 查询 → **0 枚**，本席第卅一轮 08:5x 现读） | D20／D63 |
+| 其它渲染栈或 Vulkan 路线 mod | **不适用**：26.3 走原版渲染路线，源线的 `thirdparty/VulkanModNeoForge` 桥接不随移植带入 | D24／本文件「移植基线」小节的 Vulkan 条 |
+| Weather+（`weatherplus`） | 内置预设**让位分支**在码上（它在场则本模组不挂预设包），但 26.3 侧共存行为**未实测** | `BuiltinPresetDatapack#register` |
+| Xaero 世界地图 | **不是兼容项**，是功能性内容：需单独立项设计与验收（数据流、反射契约、失效表现），不以「装了没崩」过关 | D20 |
+| Iris／Oculus 的天空实现 | **尚未落码**：接管整片天空是 D14 已裁方案（NeoForge 走官方 `registerSkyboxRenderer`、Fabric 侧按裁决需写 mixin），但渲染子系统本身还没移植。现算：`grep -rln skybox common/src fabric/src neoforge/src` → **0 枚**（分母：三端 `src` 共 129 个文件，本席第卅一轮 08:5x 现读）⇒ 与之正面冲突是**未来**矩阵要测的风险面，现在既不是承诺也不是结论 | D14／D122（引用未落码能力必带限定语） |
+| 上表以外的任何 mod 组合 | **不保证、也不承诺不冲突**——未实测即不进承诺面 | D19（未实测的组合一律不得写进 README 当对外承诺） |
+
+### 老世界处置（内置天气预设对既有存档不自动翻越）
+
+**现象与成因**（读证级机制结论，D104，非猜测）：本线内置预设包按 `required=false` ＋ `Pack.Position.BOTTOM`
+挂载（让玩家可关，D84）。对**装模组之前就已存在**的世界，这不足以让预设自动生效：
+
+- **Fabric 侧**：数据包启用态持久化在 `level.dat → Data.DataPacks/Disabled`，`MinecraftServer#configurePackRepository`
+  对已命中 `Disabled` 的 id **整段跳过** ⇒ 任何挂载档位／映射改动对既有世界**没有翻越能力**（D104①）。
+  这条否证了「把默认档改成启用就能救老世界」的早期预期。
+- **NeoForge 侧**：用户可关可开（`dataPackConfig.addModPacks(...)` 每回合写回 Enabled）。
+  两侧可关性**不同形**，已登记为差异 **DF-08**，处置＝披露 ＋ 启动期 WARN 可见 ＋ 下面的文档指引（D118）。
+  WARN 那半边的取证进度要写清： NeoForge 侧已实机出针（2026-12-22 23:41:10 那条
+  `天气场服务已被 tick，但没有数据来源，整场推送已停用`），**Fabric 半边仍无实机证据**，不得读成两侧都已坐实。
+- 全新世界的首启默认状态走另一条判据，仍待 `DP-01` 实机坐实，本处不作承诺。
+
+**处置动作（受影响的老世界，玩家侧）**：
+
+1. 进服执行 `/datapack list`，**把现读到的包 id 逐字抄下**——不要照抄任何文档里的猜测串。
+   本线内置包的注册路径是 `localizedrain:builtin_datapacks/weather_presets`（定位按 D47 用
+   `BuiltinPresetDatapack#PACK_ID`），NeoForge 侧 finder 名形如 `mod/localizedrain:builtin_datapacks/weather_presets`；
+   **两个加载器在 `/datapack list` 里的最终显示串尚未实机取证**（`LR263-LIVE-D-06`／`DP-02`／`DP-03` 待发）。
+2. 执行 `/datapack enable <第 1 步抄到的真实 id>`。
+3. **`/datapack enable <真实 id>` 后必须重启**——重开世界（单人）或重启服务端（专用服）。
+   `/reload` **不重刷 WORLD 层**（`ReloadableServerRegistries#reload` 只带可重载注册表，`reloadResources`
+   复用 `WorldStem` 的 registries，D104②），所以 `/reload` 之后 `weather_type` 仍拿不到这些预设；
+   凡写「reload 即生效」的表述按缺陷处理。
+4. 生效正证（重启后看日志，不看「没崩」）：`weather_type 定义指纹基线 = …`（条目数 > 0，不再是基值）
+   ＋ 空投影 WARN `天气场服务已被 tick，但没有数据来源，整场推送已停用` 不再出现。
+
+**明确不做的处置**（避免后来者"顺手修好"）：不把 `required` 改成 `true`（A 案依 D118 **永久关闭**——
+它会抹掉「用户可关闭预设」的能力、推翻 D84，并把 Fabric 变成不可关而与 NeoForge 现状形成**反向不对称**）；
+不替用户自动改写存档里的数据包选择，也不绕开数据包语义自建挂载通道（C 案／D 案已否，D106）。
 
 ## 移植基线（裁决已定，详见 `docs/qoder-agent-team.md` §4）
 
@@ -223,11 +290,13 @@ CI 用 JDK 25，两个属性设为相同值即可。
   `grep -rn 'LrNetwork.register()' fabric/src neoforge/src` 现定位）。
 - 单元层门禁已可用：`common/src/test/.../gates/` 第二十三轮现读 **26 枚条目**（21 个守卫类 ＋ 5 枚非测试文件：`RepoSources` 只读工具与 `G2-N1` 于第十九轮新增的 4 枚源码内登记载体 `S4DeliveryLedger`／`PendingFlipLedger`／`C41BalanceLedger`／`GateSourceScan`），测试源集共 **27 个文件**（另一枚是 `common/src/test/java/.../PlatformServicesSmokeTest.java`，不在 `gates/` 下）。【第十九轮订正：本行原写"14 个守卫类／15 个 java 文件"，是第十轮前的旧盘态；第二十二轮加了 `DocReferenceFreeGatesTest`（4 例）】
   全量阈值的唯一来源是 `docs/port-g2-unit-gates.md` §7.3 的行首机器可读行（`grep -m1 '^GATE_TARGET ' docs/port-g2-unit-gates.md`），
-  **第廿八轮现读值 `tests_min=256 suites_min=40 skipped_max=1 failures_max=0 errors_max=0`**。本行此前写的
+  **第廿九轮复现同值 `tests_min=256 suites_min=40 skipped_max=1 failures_max=0 errors_max=0`**（第廿八轮首读、第廿九轮
+  第四次权威绿对同波复现，该行本波一字未动；本席第卅一轮 2026-12-23 08:5x 现读逐字一致）。本行此前写的
   `tests_min=228 suites_min=36`、以及更早的 `226/36` 都是**各自那一轮的快照**，只作叙述，不再是现役阈值；
   随它写的行号锚（`:686`／`:668`／`:634`）按 D47 一并作废——该行会随台账扩写漂移，唯一性由 `^GATE_TARGET `
   这个行首锚保证（该文件里恰好一行）。
   硬判据面基线：**第三次＝最后一次权威全量绿对已成立，`src_fp=18d5e744bd59`／133 枚**（与 `docs_fp` 成对，D33）。
+  【第卅一轮订正：本句是第廿七轮表述，**第四次绿对已在第廿九轮成立并把本句降为历史**，现读基面见「现役判据基线」小节；此处原文按「只增不删」保留。】
   本行此前那串「现读 `src_fp=c6dda6890035`（125 文件）——它还没有配对的权威全量绿对」是第十九至廿三轮的旧账，
   连同它列举的历史值 `b44d4b2bb9d7`／`0d614e3096fd`／`353da0e887c3`（124 文件，`docs/evidence/round20/`）
   一起**只作留档**。⚠ 文件枚数与 `src_fp` 都是**易失读数**：任何 `**/src/**`／三枚 `build.gradle`／

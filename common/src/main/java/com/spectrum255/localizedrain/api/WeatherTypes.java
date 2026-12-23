@@ -174,6 +174,20 @@ public final class WeatherTypes {
     }
 
     /**
+     * FNV-1a/64 的偏移初值，同时是「注册表存在但条目集为空」时 {@link #definitionDigest(Level)} 的返回值
+     * ——空集不做任何混入，循环体一次都不执行，直接把初值当结果。
+     *
+     * <p>把它提成公开常量、而不是让调用方各自抄字面量，是因为消费方需要区分<b>三</b>种投影状态：
+     * {@code 0L}＝表整体查不到（注册表没登记／镜像未装且 lookup 失败）；本值＝表在但零条目
+     * （预设包没进本世界的数据包选择态）；其余＝有定义。RG-01 的可见化判据用的正是第二态与另两态的
+     * 分叉，见 {@code DatapackRegistryWiring#probeEmptyDefinitionProjection}。</p>
+     */
+    public static final long EMPTY_DEFINITION_DIGEST = 0xCBF29CE484222325L;
+
+    /** FNV-1a/64 的素数模子，与 {@link #EMPTY_DEFINITION_DIGEST} 同源，只在混入循环里出现。 */
+    private static final long FNV_64_PRIME = 0x100000001B3L;
+
+    /**
      * 当前注册表里全部天气类型的内容指纹（<b>id + 规范化内容投影</b>，按 id 排序后混入）。
      *
      * <p>用途：{@code /reload} 后比较数据包定义是否真的变了。{@code localizedrain:weather_type} 是
@@ -194,20 +208,6 @@ public final class WeatherTypes {
      * <p>回归边界由 {@code RegistryViewGatesTest} 两枚用例守住：手抄投影常量锚（跨进程恒等）与
      * 身份哈希扰动守卫（禁止把按对象身份哈希的成分重新塞回混入基）。改动本方法的输入形式前必须同步改那两枚。</p>
      */
-    /**
-     * FNV-1a/64 的偏移初值，同时是「注册表存在但条目集为空」时 {@link #definitionDigest(Level)} 的返回值
-     * ——空集不做任何混入，循环体一次都不执行，直接把初值当结果。
-     *
-     * <p>把它提成公开常量、而不是让调用方各自抄字面量，是因为消费方需要区分<b>三</b>种投影状态：
-     * {@code 0L}＝表整体查不到（注册表没登记／镜像未装且 lookup 失败）；本值＝表在但零条目
-     * （预设包没进本世界的数据包选择态）；其余＝有定义。RG-01 的可见化判据用的正是第二态与另两态的
-     * 分叉，见 {@code DatapackRegistryWiring#probeEmptyDefinitionProjection}。</p>
-     */
-    public static final long EMPTY_DEFINITION_DIGEST = 0xCBF29CE484222325L;
-
-    /** FNV-1a/64 的素数模子，与 {@link #EMPTY_DEFINITION_DIGEST} 同源，只在混入循环里出现。 */
-    private static final long FNV_64_PRIME = 0x100000001B3L;
-
     public static long definitionDigest(Level level) {
         Registry<WeatherType> registry = registry(level);
         if (registry == null) {

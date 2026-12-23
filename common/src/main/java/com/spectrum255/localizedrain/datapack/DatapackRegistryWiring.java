@@ -6,6 +6,7 @@ import com.spectrum255.localizedrain.api.DimensionWindProfiles;
 import com.spectrum255.localizedrain.api.WeatherType;
 import com.spectrum255.localizedrain.api.WeatherTypes;
 import com.spectrum255.localizedrain.platform.Services;
+import com.spectrum255.localizedrain.platform.debug.WeatherDebugReport;
 import com.spectrum255.localizedrain.platform.services.DatapackRegistryLayer;
 import com.spectrum255.localizedrain.platform.services.IPlatformHelper.BuiltinDatapackMount;
 import com.spectrum255.localizedrain.weather.BuiltinPresetDatapack;
@@ -146,6 +147,8 @@ public final class DatapackRegistryWiring {
         Constants.LOG.info("[localizedrain] weather_type 定义指纹基线 = {}（条目数={}；-1=表查不到 0=表在而零条目）",
                 Long.toHexString(lastDefinitionDigest), WeatherTypes.definitionCount(server.overworld()));
         probeEmptyDefinitionProjection(server, lastDefinitionDigest, STAGE_SERVER_STARTED);
+        // devDebug 摘要（G3-8F 件①）：与上面两行同帧、同线程，关闭时该方法首行即返回，不产生任何额外读数。
+        WeatherDebugReport.logServerStage(STAGE_SERVER_STARTED, server);
     }
 
     /**
@@ -204,6 +207,9 @@ public final class DatapackRegistryWiring {
             notifyDefinitionsChanged(server, digest);
         }
         lastDefinitionDigest = digest;
+        // devDebug 摘要（G3-8F 件①）：放在指纹基线更新之后，读到的必然是本帧刷新过的镜像，
+        // 与上面判据行、变化通知行同源；关闭时该方法首行即返回。
+        WeatherDebugReport.logServerStage(STAGE_DATAPACK_SYNC, server);
     }
 
     /**
